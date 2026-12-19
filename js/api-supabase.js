@@ -410,13 +410,16 @@ export const api = {
     async requestRep(id, users) { return check(await sb.rpc("request_rep", { p_case: id, p_users: users && users.length ? users : null })); },
     async respond(id, accept) { return check(await sb.rpc("respond_rep_request", { p_case: id, p_accept: accept })); },
     async myRequests() {
-      return check(await sb.from("ia_rep_requests").select("case_id, asked_at, ia_cases(id, member_name, nature, interview_at, interview_location, rep_id)")
+      return check(await sb.from("ia_rep_requests").select("case_id, asked_at, ia_cases(id, member_name, nature, interview_at, interview_location, rep_id, member_requested)")
         .eq("user_id", uid).eq("response", "pending").order("asked_at"));
     },
     async myUncovered() {
-      return check(await sb.from("ia_cases").select("id, member_name, nature, interview_at, ia_rep_requests(response)")
-        .eq("coverage_requested_by", uid).is("rep_id", null).eq("coverage", "requested"));
+      return check(await sb.from("ia_cases").select("id, member_name, nature, interview_at, member_requested, ia_rep_requests(response)")
+        .or(`coverage_requested_by.eq.${uid},member_requested.eq.true`).is("rep_id", null).eq("coverage", "requested"));
     },
+    // A member asks for a Union Rep for their own IA.
+    async memberRequest(f) { return check(await sb.rpc("ia_member_request", { p_when: f.when, p_nature: f.nature || null, p_phone: f.phone, p_ia_number: f.ia_number || null, p_admin: f.admin || null })); },
+    async myRepRequests() { return check(await sb.rpc("ia_my_requests")); },
     async upcoming() {
       return check(await sb.from("ia_cases").select("id, member_name, nature, interview_at, interview_location, rep_id, rep_name, coverage")
         .gte("interview_at", new Date(Date.now() - 6 * 36e5).toISOString()).order("interview_at"));

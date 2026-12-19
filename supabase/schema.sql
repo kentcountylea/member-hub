@@ -3228,3 +3228,67 @@ where not exists (select 1 from public.profiles where role = 'admin')
 select code as "YOUR ADMIN INVITE CODE — copy this" from public.invite_codes
 where role = 'admin' and used_by is null and not revoked
 order by created_at desc limit 1;
+
+-- =====================================================================
+-- 30. MEMBER ASKS FOR A UNION REP FOR AN IA
+-- A member who was notified of an IA fills in a short form. It becomes an
+-- executive-only IA case and asks the four officers who can cover. The first
+-- to accept becomes the Union Rep, and the member is told who is coming.
+-- =====================================================================
+alter table public.ia_cases add column if not exists member_requested boolean not null default false;
+alter table public.ia_cases add column if not exists member_phone text;
+
+create or replace function public.ia_member_request(p_when timestamptz, p_nature text default null, p_phone text default null,
+  p_ia_number text default null, p_admin text default null) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me record; cid uuid; n int;
+begin
+  select * into me from public.profiles where id = auth.uid() and active;
+  if not found then raise exception 'Please sign in first.'; end if;
+  if p_when is null then raise exception 'Enter the date and time of the IA interview.'; end if;
+  if p_when < now() - interval '1 day' then raise exception 'That date has already passed. Check the date and time.'; end if;
+  if p_when > now() + interval '1 year' then raise exception 'Check the date: it is more than a year away.'; end if;
+  if nullif(trim(coalesce(p_phone, '')), '') is null then raise exception 'Enter a phone number so the Union Rep can reach you.'; end if;
+  if (select count(*) from public.ia_cases where member_id = me.id and member_requested and created_at > now() - interval '1 day') >= 3 then
+    raise exception 'You have already sent several requests today. Call a board member directly.';
+  end if;
+  insert into public.ia_cases(member_name, member_id, case_date, ia_number, ia_administrator, nature, status, exec_only,
+                              interview_at, member_requested, member_phone)
+  values (me.full_name, me.id, (now() at time zone 'America/Detroit')::date, nullif(left(trim(coalesce(p_ia_number, '')), 60), ''),
+          nullif(left(trim(coalesce(p_admin, '')), 120), ''), nullif(left(trim(coalesce(p_nature, '')), 300), ''), 'open', true,
+          p_when, true, left(trim(p_phone), 40))
+  returning id into cid;
+  insert into public.ia_rep_requests(case_id, user_id)
+  select cid, p.id from public.profiles p
+   where p.active and p.role in ('board', 'admin') and public.exec_title(p.title) and p.id <> me.id
+  on conflict (case_id, user_id) do nothing;
+  get diagnostics n = row_count;
+  if n = 0 then  -- no officers set up yet: ask the administrators
+    insert into public.ia_rep_requests(case_id, user_id)
+    select cid, p.id from public.profiles p where p.active and p.role = 'admin' and p.id <> me.id
+    on conflict (case_id, user_id) do nothing;
+    get diagnostics n = row_count;
+  end if;
+  update public.ia_cases set coverage = 'requested', coverage_requested_at = now() where id = cid;
+  insert into public.ia_history(case_id, actor_id, action, changes)
+  values (cid, me.id, 'member_request', jsonb_build_object('asked', n));
+  perform public.log_action('ia.member_request', jsonb_build_object('case_id', cid));
+  return cid;
+end $$;
+revoke all on function public.ia_member_request(timestamptz, text, text, text, text) from public, anon;
+grant execute on function public.ia_member_request(timestamptz, text, text, text, text) to authenticated;
+
+-- The member's own requests (last 60 days), with their Union Rep's name and phone once covered.
+create or replace function public.ia_my_requests()
+returns table(id uuid, created_at timestamptz, interview_at timestamptz, nature text, status text, rep_name text, rep_phone text)
+language sql stable security definer set search_path = public as $$
+  select c.id, c.created_at, c.interview_at, c.nature, c.status, c.rep_name,
+         coalesce(nullif(d.phone, ''), nullif(rp.phone, ''))
+    from public.ia_cases c
+    left join public.board_directory d on d.profile_id = c.rep_id
+    left join public.profiles rp on rp.id = c.rep_id
+   where c.member_id = auth.uid() and c.member_requested and c.created_at > now() - interval '60 days'
+   order by c.created_at desc
+$$;
+revoke all on function public.ia_my_requests() from public, anon;
+grant execute on function public.ia_my_requests() to authenticated;

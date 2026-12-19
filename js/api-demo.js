@@ -663,7 +663,25 @@ export const api = {
       return db.iaReq.some(x => x.case_id === id && x.response === "pending") ? "declined" : "nobody";
     },
     async myRequests() { db.ia ||= demoCases(); return wait((db.iaReq || []).filter(r => r.user_id === db.me && r.response === "pending").map(r => ({ ...r, ia_cases: db.ia.find(c => c.id === r.case_id) })).filter(r => r.ia_cases)); },
-    async myUncovered() { db.ia ||= demoCases(); return wait(db.ia.filter(c => c.coverage_requested_by === db.me && !c.rep_id && c.coverage === "requested").map(c => ({ ...c, ia_rep_requests: (db.iaReq || []).filter(r => r.case_id === c.id) }))); },
+    async memberRequest(f) {
+      db.ia ||= demoCases(); db.iaReq ||= []; const m = me();
+      need(f.when && new Date(f.when) > Date.now() - 864e5, "That date has already passed. Check the date and time.");
+      need((f.phone || "").trim(), "Enter a phone number so the Union Rep can reach you.");
+      const c = { id: uuid(), member_name: m.full_name, member_id: db.me, case_date: new Date().toISOString().slice(0, 10), ia_number: f.ia_number || null, ia_administrator: f.admin || null,
+        nature: f.nature || null, status: "open", exec_only: true, interview_at: new Date(f.when).toISOString(), member_requested: true, member_phone: f.phone.trim(),
+        coverage: "requested", coverage_requested_at: now(), created_by: db.me, created_at: now(), updated_at: now() };
+      db.ia.push(c);
+      db.profiles.filter(p => ["board", "admin"].includes(p.role) && p.active !== false && execT(p.title) && p.id !== db.me).forEach(p => db.iaReq.push({ case_id: c.id, user_id: p.id, response: "pending", asked_at: now() }));
+      (db.iaHist ||= []).push({ case_id: c.id, at: now(), actor_id: db.me, action: "member_request", changes: {} }); save(); return c.id;
+    },
+    async myRepRequests() {
+      db.ia ||= demoCases();
+      return wait(db.ia.filter(c => c.member_id === db.me && c.member_requested).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(c => {
+        const d = (db.board || []).find(x => x.profile_id === c.rep_id), p = db.profiles.find(x => x.id === c.rep_id);
+        return { id: c.id, created_at: c.created_at, interview_at: c.interview_at, nature: c.nature, status: c.status, rep_name: c.rep_name || null, rep_phone: c.rep_id ? (d?.phone || p?.phone || null) : null };
+      }));
+    },
+    async myUncovered() { db.ia ||= demoCases(); return wait(db.ia.filter(c => (c.coverage_requested_by === db.me || (c.member_requested && seeCase(c))) && !c.rep_id && c.coverage === "requested").map(c => ({ ...c, ia_rep_requests: (db.iaReq || []).filter(r => r.case_id === c.id) }))); },
     async upcoming() { if (!isBoard()) return []; db.ia ||= demoCases(); const cut = Date.now() - 6 * 36e5; return wait(db.ia.filter(c => c.interview_at && new Date(c.interview_at) >= cut).sort((a, b) => a.interview_at.localeCompare(b.interview_at))); },
     async removeFile(f) { db.iaFiles = db.iaFiles.filter(x => x.id !== f.id); (db.iaHist ||= []).push({ case_id: f.case_id, at: now(), actor_id: db.me, action: "file_removed", changes: { name: f.name } }); save(); }
   },

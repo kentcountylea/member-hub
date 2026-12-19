@@ -168,10 +168,10 @@ Deno.serve(async (req) => {
       const when = new Date(e.starts_at).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", ...(e.all_day ? {} : { hour: "numeric", minute: "2-digit" }) });
       if (e.audience === "board") audience = "board";
       msg = { title: (e.audience === "board" ? "📅 Board only: " : "📅 ") + e.title, body: when + (e.location ? " · " + e.location : ""), url: "#/events", tag: "event-" + id };
-    } else if (type === "ia_request" || type === "ia_covered" || type === "ia_nobody") {
+    } else if (type === "ia_request" || type === "ia_covered" || type === "ia_nobody" || type === "ia_member_request" || type === "ia_member_covered") {
       // IA rep coverage. The member's name is never put in a notification.
-      if (!isBoard) return json({ error: "Not allowed" }, 403);
-      const { data: c } = await db.from("ia_cases").select("rep_id, rep_name, nature, interview_at, coverage_requested_by, coverage_requested_at").eq("id", id).single();
+      if (!isBoard && type !== "ia_member_request") return json({ error: "Not allowed" }, 403);
+      const { data: c } = await db.from("ia_cases").select("rep_id, rep_name, nature, interview_at, coverage_requested_by, coverage_requested_at, member_id, member_requested, created_at").eq("id", id).single();
       if (!c) return json({ error: "Not found" }, 404);
       const { data: reqs } = await db.from("ia_rep_requests").select("user_id, response, asked_at, responded_at").eq("case_id", id);
       const when = c.interview_at
@@ -180,7 +180,17 @@ Deno.serve(async (req) => {
       const what = when + (c.nature ? " – " + short(c.nature, 80) : "");
       const mine = (reqs ?? []).find((r) => r.user_id === me.id);
       audience = "users";
-      if (type === "ia_request") {
+      if (type === "ia_member_request") {
+        // A member asked for a Union Rep: tell the officers who were asked.
+        if (!c.member_requested || c.member_id !== me.id || !recent(c.created_at)) return json({ error: "Not allowed" }, 403);
+        targets = (reqs ?? []).filter((r) => r.response === "pending").map((r) => r.user_id);
+        msg = { title: "🛡️ A member needs a Union Rep for an IA", body: what + ". Can you cover?", url: "#/discipline/" + id, tag: "ia-" + id };
+      } else if (type === "ia_member_covered") {
+        // Tell the member who is coming.
+        if (!c.member_requested || !c.member_id || c.rep_id !== me.id || mine?.response !== "accepted" || !recent(mine.responded_at)) return json({ error: "Not allowed" }, 403);
+        audience = "user"; target = c.member_id;
+        msg = { title: "✅ Your Union Rep: " + (c.rep_name || me.full_name), body: "For your IA " + when + ". Open the app for their phone number.", url: "#/", tag: "ia-rep-" + id };
+      } else if (type === "ia_request") {
         if (c.coverage_requested_by !== me.id || !c.coverage_requested_at || !recent(c.coverage_requested_at)) return json({ error: "Not allowed" }, 403);
         targets = (reqs ?? []).filter((r) => r.response === "pending" && recent(r.asked_at)).map((r) => r.user_id);
         msg = { title: "🛡️ IA needs a rep. Can you cover?", body: what, url: "#/discipline/" + id, tag: "ia-" + id };
@@ -190,8 +200,12 @@ Deno.serve(async (req) => {
         msg = { title: "✅ IA covered by " + (c.rep_name || me.full_name), body: what, url: "#/discipline/" + id, tag: "ia-" + id };
       } else {
         const pending = (reqs ?? []).some((r) => r.response === "pending");
-        if (c.rep_id || pending || mine?.response !== "declined" || !recent(mine.responded_at) || !c.coverage_requested_by) return json({ error: "Not allowed" }, 403);
-        targets = [c.coverage_requested_by];
+        if (c.rep_id || pending || mine?.response !== "declined" || !recent(mine.responded_at) || (!c.coverage_requested_by && !c.member_requested)) return json({ error: "Not allowed" }, 403);
+        if (c.coverage_requested_by) targets = [c.coverage_requested_by];
+        else {  // a member's request that every officer declined: tell the officers and administrators
+          const { data: admins } = await db.from("profiles").select("id").eq("role", "admin").eq("active", true);
+          targets = [...(reqs ?? []).map((r) => r.user_id), ...(admins ?? []).map((a) => a.id)];
+        }
         msg = { title: "⚠️ No one asked can cover this IA", body: what + ". Open it to ask the whole board.", url: "#/discipline/" + id, tag: "ia-" + id };
       }
       targets = [...new Set(targets)];

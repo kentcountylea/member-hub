@@ -547,14 +547,15 @@ async function viewHome() {
   // Everything Home needs is requested at the same time, so a slow cell signal costs one wait, not eight in a row.
   const B = isBoard(), none = () => [];
   const seenKey = "joinedSeen:" + S.me.id, seenAt = +localStorage.getItem(seenKey) || 0;
-  const [anns, polls, events, threadsAll, reqs, pending, iaAsks, iaMine, iaSoon, cases, chatAll, members, bargainWaiting, bdaysAll, bvAll, bvMine, dmAll, pst] = await Promise.all([
+  const [anns, polls, events, threadsAll, reqs, pending, iaAsks, iaMine, iaSoon, cases, chatAll, members, bargainWaiting, bdaysAll, bvAll, bvMine, dmAll, pst, iaRepAll] = await Promise.all([
     api.announcements.list(), api.polls.list(), api.events.list().then(l => l.filter(e => e.audience !== "board" || B)).catch(none),
     api.threads.list().catch(none), B ? api.inviteRequests.list().catch(none) : [], isAdmin() ? api.posts.pending().catch(none) : [],
     B ? api.discipline.myRequests().catch(none) : [], B ? api.discipline.myUncovered().catch(none) : [], B ? api.discipline.upcoming().catch(none) : [],
     B ? api.discipline.list().catch(none) : [], B ? api.boardChat.recent(20).catch(none) : [], isAdmin() ? api.admin.members().catch(none) : [],
     B ? api.bargain.pendingCount().catch(() => 0) : 0, B ? api.birthdaysToday().catch(none) : [],
     B ? api.bvotes.list().catch(none) : [], B ? api.bvotes.myBallots().catch(none) : [], api.dm.list().catch(none),
-    viewAs() ? "on" : pushState().catch(() => "unsupported")]);
+    viewAs() ? "on" : pushState().catch(() => "unsupported"), api.discipline.myRepRequests().catch(none)]);
+  const iaRep = iaRepAll.filter(r => r.status === "open" && r.interview_at && new Date(r.interview_at) > Date.now() - 6 * 36e5);
   const threads = B ? threadsAll : [];
   const dmNew = dmAll.filter(t => t.unread);
   const myIA = iaSoon.filter(c => c.rep_id === S.me.id && new Date(c.interview_at) >= new Date(Date.now() - 2 * 36e5));
@@ -585,6 +586,14 @@ async function viewHome() {
       ${isBoard() && !S.me.title ? html`<a class="card install tap" href="#/profile"><div class="row"><div class="icon-bubble">${I.user}</div><div class="grow"><b>Finish your Board directory listing</b><div class="small muted">Add your title, phone and contact info so members know how to reach you.</div></div></div></a>` : ""}
       ${pushOff ? html`<div class="card notif-off"><div class="row"><div class="icon-bubble">${I.bell}</div><div class="grow"><b>Notifications are off</b><div class="small muted">${pst === "install-first" ? "On iPhone, add the app to your home screen first, then turn them on." : pst === "blocked" ? "They're blocked in your phone settings. Tap to see how to allow them." : "You won't get an alert when a vote opens or the board replies."}</div></div></div>
         ${pst === "off" ? html`<button class="btn btn-primary btn-block" id="homePush" style="margin-top:10px">${I.bell} Turn on notifications</button>` : html`<a class="btn btn-primary btn-block" href="#/setup" style="margin-top:10px">Show me how</a>`}</div>` : ""}
+      ${iaRep.map(r => r.rep_name ? html`<div class="card ia-rep-card covered"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
+          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Your Union Rep: ${r.rep_name}</b>
+          <div class="small muted">They'll be with you for the interview. Don't answer IA questions until they're there.</div>
+          ${r.rep_phone ? html`<div class="btn-row" style="margin-top:10px"><a class="btn btn-sm btn-primary" href="${telHref(r.rep_phone)}">${I.phone} Call</a><a class="btn btn-sm btn-ghost" href="${smsHref(r.rep_phone)}">💬 Text</a></div>` : ""}</div></div></div>`
+        : html`<div class="card ia-rep-card"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
+          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Request sent. Finding your Union Rep…</b>
+          <div class="small muted">The executive board was notified. You'll get a notification with your rep's name. If the interview is soon, call a board member from the <a href="#/directory">Board directory</a>.</div></div></div></div>`)}
+      <button class="card tap row ia-get-rep" id="iaGetRep"><div class="icon-bubble">${I.shield}</div><div class="grow" style="text-align:left"><b>Notified of an IA?</b><div class="small muted">Get a Union Rep. The executive board is notified right away.</div></div>${I.chev}</button>
       ${!B && dmNew.length ? html`<a class="card tap row dm-card" href="${dmNew.length === 1 ? "#/inbox/" + dmNew[0].id : "#/messages"}"><div class="icon-bubble">✉️</div><div class="grow"><b>${dmNew.length === 1 ? "New message from the board" : dmNew.length + " new messages from the board"}</b><div class="small muted">${dmNew.length === 1 ? dmNew[0].subject : "Tap to read them"}</div></div>${I.chev}</a>` : ""}
       ${waiting.map(p => html`<div class="card callout"><div class="small" style="opacity:.8">VOTE OPEN · closes in ${until(p.closes_at)}</div><h2 style="margin:6px 0 12px">${p.title}</h2><a class="btn btn-sm" href="#/votes/${p.id}">Cast your secret ballot</a></div>`)}
       ${isBoard() ? html`<section class="board-zone" aria-label="Board only">
@@ -611,7 +620,7 @@ async function viewHome() {
           <a href="#/votes"><b>${polls.filter(p => p.status === "open").length}</b><span>Open votes</span></a>
         </div>
         ${needCount || joined.length ? html`<div class="card needs" id="bz-needs"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Needs a response</h2><span class="badge ${needCount ? "b-rejected" : "b-open"}">${needCount || "All clear"}</span></div>
-        <div class="list needs-list">${iaAsks.map(r => html`<div class="item" style="flex-wrap:wrap"><div class="icon-bubble">${I.lock}</div><a class="grow" href="#/discipline/${r.case_id}" style="color:inherit;text-decoration:none"><b>IA needs a rep. Can you cover?</b><div class="small muted">${iaWhen(r.ia_cases?.interview_at)}${r.ia_cases?.nature ? " · " + r.ia_cases.nature : ""}</div></a>
+        <div class="list needs-list">${iaAsks.map(r => html`<div class="item" style="flex-wrap:wrap"><div class="icon-bubble">${I.lock}</div><a class="grow" href="#/discipline/${r.case_id}" style="color:inherit;text-decoration:none"><b>${r.ia_cases?.member_requested ? "A member needs a Union Rep. Can you cover?" : "IA needs a rep. Can you cover?"}</b><div class="small muted">${iaWhen(r.ia_cases?.interview_at)}${r.ia_cases?.nature ? " · " + r.ia_cases.nature : ""}</div></a>
             <div class="btn-row" style="width:100%;justify-content:flex-end"><button class="btn btn-sm btn-ghost" data-cant="${r.case_id}">Can't make it</button><button class="btn btn-sm btn-primary" data-can="${r.case_id}">${I.check} I can cover</button></div></div>`)}
           ${bvToVote.map(v => html`<a class="item" href="#/bvotes/${v.id}"><div class="icon-bubble">🗳️</div><div class="grow"><b>Your vote is needed${v.audience === "exec" ? html` ${execBadge("🔒 Executive board", "exec-tag")}` : ""}</b><div class="small muted">${v.title} · closes ${fmtDate(v.closes_at)}</div></div>${I.chev}</a>`)}
           ${iaNobody.map(c => html`<a class="item" href="#/discipline/${c.id}"><div class="icon-bubble">${I.lock}</div><div class="grow"><b>No one asked can cover an IA</b><div class="small muted">${iaWhen(c.interview_at)} · Tap to ask more board members</div></div>${I.chev}</a>`)}
@@ -670,6 +679,7 @@ async function viewHome() {
       $$("[data-cant]", root).forEach(b => b.onclick = () => answerRep(b.dataset.cant, false, b));
       $("#homePush", root)?.addEventListener("click", e => busy(e.currentTarget, async () => { await enablePush(); toast("Notifications turned on"); render(); }).catch(err => toast(err.message === "Permission was not granted." ? "Your phone didn't allow it. Tap Show me how for help." : err.message)));
       $("#hideInst", root)?.addEventListener("click", () => { localStorage.setItem("hideInstall", "1"); render(); });
+      $("#iaGetRep", root)?.addEventListener("click", repRequestForm);
       $$(".body.clamp", root).forEach(b => b.addEventListener("click", () => b.classList.toggle("clamp")));
       $("#newAnn", root)?.addEventListener("click", newAnnouncement);
       $$("[data-pin]", root).forEach(b => b.onclick = async () => { await api.announcements.setPinned(b.dataset.pin, !!b.dataset.v); render(); });
@@ -2188,12 +2198,13 @@ async function viewGuide(id) {
   if (!g || !canSeeGuide(g)) return { title: "What do I do now?", back: true, body: html`<div class="empty">Guide not found.</div>` };
   return {
     title: g.title, back: true,
-    body: html`${isBoard() ? "" : html`<button class="btn btn-gold btn-block ask-board-btn" id="askB">${I.board} Ask the board a question</button>`}
+    body: html`${g.slug === "ia" ? html`<button class="btn btn-primary btn-block" id="iaGetRep" style="margin-bottom:10px">${I.shield} Get a Union Rep for my IA</button>` : ""}${isBoard() ? "" : html`<button class="btn btn-gold btn-block ask-board-btn" id="askB">${I.board} Ask the board a question</button>`}
       <article class="card guide">${g.summary ? html`<p class="muted" style="margin-top:0">${g.summary}</p>` : ""}${guideHtml(g.body)}</article>
       <p class="small muted" style="margin:12px 2px">General information, not legal advice. Section numbers refer to our contract (CBA) and KCSO Policy & Procedure; read them under <a href="#/docs">Documents</a>. Last updated ${new Date(g.updated_at).toLocaleDateString()}.</p>
       ${isBoard() ? html`<div class="btn-row"><button class="btn btn-ghost" id="editG">Edit this guide</button>${isAdmin() ? html`<button class="btn btn-danger" id="delG">Delete</button>` : ""}</div>` : ""}`,
     mount(root) {
       $("#askB", root)?.addEventListener("click", () => newBoardMessage("Question about: " + g.title));
+      $("#iaGetRep", root)?.addEventListener("click", repRequestForm);
       $("#editG", root)?.addEventListener("click", () => guideForm(g));
       $("#delG", root)?.addEventListener("click", async () => {
         if (!await confirmBox("Delete this guide?", "Members will no longer see it.", "Delete", true)) return;
@@ -2668,13 +2679,36 @@ async function viewInviteRequests() {
 // =====================================================================
 const boardOnlyView = title => ({ title, back: true, body: html`<div class="err">Board members only.</div>` });
 const caseDate = d => { if (!d) return ""; const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); };
-const CASE_FIELDS = { member_name: "Member", case_date: "Date", ia_number: "IA number", ia_administrator: "IA administrator", rep_name: "Union Rep", nature: "Nature",
+const CASE_FIELDS = { member_phone: "Member's phone", member_name: "Member", case_date: "Date", ia_number: "IA number", ia_administrator: "IA administrator", rep_name: "Union Rep", nature: "Nature",
   disposition: "Disposition", punishment: "Punishment", narrative: "Narrative", status: "Status", grievance_filed: "Grievance filed", grievance_number: "Grievance number", grievance_outcome: "Grievance outcome", interview_at: "Interview", interview_location: "Interview location", coverage: "Rep coverage" };
 // ---------- IA rep coverage ----------
 const iaWhen = d => d ? new Date(d).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Date not set";
 const toLocalInput = d => { if (!d) return ""; const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
 const boardPeople = () => [...S.names.values()].filter(n => ["board", "admin"].includes(n.role) && n.id !== S.me.id && n.active !== false).sort((a, b) => a.full_name.localeCompare(b.full_name));
 const RESP = { pending: ["Waiting", "b-pending"], accepted: ["Covering", "b-open"], declined: ["Can't", "b-rejected"], closed: ["—", "b-closed"] };
+function repRequestForm() {
+  modal(html`<h2>${I.shield} Get a Union Rep for your IA</h2>
+    <p class="small muted" style="margin-top:0">This goes privately to the executive board (President, Vice President, Secretary, Treasurer). The first officer who can cover becomes your Union Rep, and you'll be notified with their name and phone number.</p>
+    <form id="irf">
+      <label for="irw">IA interview date and time</label><input id="irw" type="datetime-local" required>
+      <label for="irn">What it's about <span class="muted">(optional)</span></label><input id="irn" maxlength="300" placeholder="e.g. citizen complaint, use of force">
+      <label for="irp">Best phone number to reach you</label><input id="irp" type="tel" required maxlength="40" value="${S.me.phone || ""}">
+      <label for="iri">IA number <span class="muted">(if you have it)</span></label><input id="iri" maxlength="60">
+      <label for="ira">IA administrator <span class="muted">(if you know)</span></label><input id="ira" maxlength="120" placeholder="e.g. Lt. Smith">
+      <p class="hint">You have the right to a Union Rep. Don't answer IA questions until your rep is there.</p>
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="irGo">Send request</button></div>
+    </form>`,
+  (m, close) => $("#irf", m).onsubmit = async e => {
+    e.preventDefault();
+    const when = new Date($("#irw", m).value);
+    if (isNaN(when)) return toast("Enter the date and time of the interview.");
+    const id = await busy($("#irGo", m), () => api.discipline.memberRequest({ when: when.toISOString(), nature: $("#irn", m).value.trim(), phone: $("#irp", m).value.trim(),
+      ia_number: $("#iri", m).value.trim(), admin: $("#ira", m).value.trim() }));
+    if (!id) return;
+    api.push.notify("ia_member_request", id);
+    close(); toast("Request sent. The executive board has been notified."); render();
+  });
+}
 async function askBoard(caseId, users) {
   const n = await api.discipline.requestRep(caseId, users);
   if (n) api.push.notify("ia_request", caseId);
@@ -2683,7 +2717,7 @@ async function askBoard(caseId, users) {
 }
 async function answerRep(caseId, accept, btn) {
   const r = await busy(btn, () => api.discipline.respond(caseId, accept));
-  if (r === "assigned") { api.push.notify("ia_covered", caseId); toast("Thanks. You're the rep for this IA."); }
+  if (r === "assigned") { api.push.notify("ia_covered", caseId); api.push.notify("ia_member_covered", caseId); toast("Thanks. You're the rep for this IA. The member has been told you're coming."); }
   else if (r === "already_covered") toast("Someone already took this one. Thanks anyway.");
   else if (r === "nobody") { api.push.notify("ia_nobody", caseId); toast("Got it. The person who asked will be told no one can cover."); }
   else toast("Got it. Thanks for answering.");
@@ -2849,7 +2883,7 @@ async function viewCase(id) {
       <div class="meta"><span class="badge ${c.status === "open" ? "b-open" : "b-closed"}">${c.status === "open" ? "Open" : "Closed"}</span>${c.exec_only ? html`<span class="badge b-exec">🔒 Executive board only</span>` : ""}${c.grievance_filed ? html`<span class="badge b-gold">Grievance filed</span>` : ""}</div>
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><h1 style="margin:0">${c.member_name}</h1>${can ? html`<a class="btn btn-sm btn-primary" href="#/discipline/${c.id}/edit" style="flex:none">${I.edit || "✏️"} Edit</a>` : ""}</div>
       ${coveragePanel(c, d.requests || [])}
-      <div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
+      <div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("member_phone", c.member_phone ? html`<a href="${telHref(c.member_phone)}">${c.member_phone}</a> · <a href="${smsHref(c.member_phone)}">Text</a>` : "")}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
       <div class="section-title"><h2>Narrative</h2></div><div class="card"><div class="body">${c.narrative ? text(c.narrative) : html`<span class="muted">None written yet.</span>`}</div></div>
       ${c.grievance_filed ? html`<div class="section-title"><h2>Grievance / appeal</h2></div><div class="card"><table class="simple">${row("grievance_number", c.grievance_number)}${row("grievance_outcome", c.grievance_outcome || "Pending")}</table></div>` : ""}
       ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change this case.</p>`}
