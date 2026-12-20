@@ -2198,7 +2198,7 @@ async function viewGuide(id) {
   if (!g || !canSeeGuide(g)) return { title: "What do I do now?", back: true, body: html`<div class="empty">Guide not found.</div>` };
   return {
     title: g.title, back: true,
-    body: html`${g.slug === "ia" ? html`<button class="btn btn-primary btn-block" id="iaGetRep" style="margin-bottom:10px">${I.shield} Get a Union Rep for my IA</button>` : ""}${isBoard() ? "" : html`<button class="btn btn-gold btn-block ask-board-btn" id="askB">${I.board} Ask the board a question</button>`}
+    body: html`${g.slug === "ia" && !isBoard() ? html`<button class="btn btn-primary btn-block" id="iaGetRep" style="margin-bottom:10px">${I.shield} Get a Union Rep for my IA</button>` : ""}${isBoard() ? "" : html`<button class="btn btn-gold btn-block ask-board-btn" id="askB">${I.board} Ask the board a question</button>`}
       <article class="card guide">${g.summary ? html`<p class="muted" style="margin-top:0">${g.summary}</p>` : ""}${guideHtml(g.body)}</article>
       <p class="small muted" style="margin:12px 2px">General information, not legal advice. Section numbers refer to our contract (CBA) and KCSO Policy & Procedure; read them under <a href="#/docs">Documents</a>. Last updated ${new Date(g.updated_at).toLocaleDateString()}.</p>
       ${isBoard() ? html`<div class="btn-row"><button class="btn btn-ghost" id="editG">Edit this guide</button>${isAdmin() ? html`<button class="btn btn-danger" id="delG">Delete</button>` : ""}</div>` : ""}`,
