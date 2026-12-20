@@ -21,7 +21,10 @@ Input: the branch to release (default: the branch currently checked out; if that
 - Change nothing beyond the release. Never deploy from or push a branch whose checks failed.
 - Commit messages end with the session's attribution lines. No model IDs in repo files.
 
-## 1. Token
+## 1. Token (only if `supabase/` changed)
+
+First check what changed: `git fetch origin main <branch> && git diff --name-only origin/main..origin/<branch> -- supabase/`.
+If that prints nothing, it is a website-only release: skip this step and steps 4 and 5, and do not mention a token or the reminder to delete it.
 
 1. Tell Chris, in one short message: open supabase.com/dashboard/account/tokens, **Generate new token**, name it `Claude`, limit it to the member-hub project if offered, and set it to expire in 1 day. Then click Save in the form you are about to open.
 2. Call `request_credential` with `host: api.supabase.com`, `prefix: Bearer`, `suggested_type: bearer`, `display_name: Supabase access token`.
@@ -42,7 +45,7 @@ bash .claude/skills/release/check.sh <branch>
 
 ## 3. One approval
 
-Use AskUserQuestion once. It gives a plain-language summary of what goes live: what members see, what officers see, and whether the database, the notification service or the website changes. Use the options "Release it" / "Not yet". Nothing live changes before he says yes.
+Use AskUserQuestion once (skip it if Chris already said to publish this exact change in this conversation). It gives a plain-language summary of what goes live: what members see, what officers see, and whether the database, the notification service or the website changes. Use the options "Release it" / "Not yet". Nothing live changes before he says yes.
 
 ## 4. Database (only if `supabase/schema.sql` changed)
 
@@ -97,6 +100,6 @@ Plain language, short:
 - What is now live and who sees what. Members get it the next time they open the app.
 - What was updated: the database, the notification service and/or the website.
 - That no messages were sent to anyone.
-- **Reminder:** delete the `Claude` token at supabase.com/dashboard/account/tokens using the ⋮ button on its row.
+- If a token was used: **Reminder:** delete the `Claude` token at supabase.com/dashboard/account/tokens using the ⋮ button on its row.
 
 If this session was created by another session, also send it a one-line result with `send_message` to `@parent`.
