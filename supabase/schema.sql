@@ -3607,3 +3607,41 @@ do $$ declare f text; begin
   end loop;
 end $$;
 revoke all on function public.election_state(public.elections) from public, anon, authenticated;
+
+-- =====================================================================
+-- 33. LIVE ELECTION RESULTS FOR THE ELECTION OFFICIAL
+-- While an election vote is open, administrators and the Vice President
+-- (the Election Official, By-Law 6, Sec. 4, unless the Vice President seat is
+-- on the ballot) see running totals. Nobody on the ballot sees them. Only
+-- totals: the app never knows who voted for whom. Gone once voting closes.
+-- =====================================================================
+create or replace function public.election_live() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'election_id', e.id, 'seat', e.seat, 'poll_id', p.id, 'closes_at', p.closes_at, 'options', p.options,
+      'counts', (select jsonb_agg(t.votes order by t.option_index) from public.poll_tallies t where t.poll_id = p.id),
+      'writeins', (select coalesce(jsonb_agg(jsonb_build_object('name', w.name, 'votes', w.votes) order by w.votes desc, w.name), '[]'::jsonb)
+                     from public.poll_writein_tallies w where w.poll_id = p.id),
+      'turnout', (select count(*) from public.poll_voters v where v.poll_id = p.id),
+      'eligible', (select count(*) from public.profiles where active))
+    order by p.closes_at), '[]'::jsonb)
+  from public.elections e
+  join public.polls p on p.id = e.poll_id
+  join public.profiles me on me.id = auth.uid() and me.active
+  where e.status <> 'cancelled' and p.closed_early_at is null and now() >= p.opens_at and now() < p.closes_at
+    and (me.role = 'admin' or (me.role in ('board', 'admin') and me.title = 'Vice President' and lower(e.seat) <> 'vice president'))
+    and not exists (select 1 from public.election_nominees n where n.election_id = e.id and n.user_id = me.id and n.status = 'accepted')
+$$;
+revoke all on function public.election_live() from public, anon;
+grant execute on function public.election_live() to authenticated;
+
+-- With running totals visible, a list of who has voted could be matched against
+-- them. So for an election, the "who has voted" list stays hidden until voting closes.
+create or replace function public.poll_voter_list(p_id uuid) returns table(full_name text, badge_number text)
+language sql stable security definer set search_path = public as $$
+  select coalesce(pr.full_name, 'Former member (account deleted)'), pr.badge_number from public.poll_voters v left join public.profiles pr on pr.id = v.user_id
+  where v.poll_id = p_id and public.is_admin()
+    and not exists (select 1 from public.polls p join public.elections e on e.poll_id = p.id
+                     where p.id = p_id and p.closed_early_at is null and now() < p.closes_at)
+  order by 1
+$$;

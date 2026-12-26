@@ -575,6 +575,7 @@ async function viewHome() {
     B ? api.bargain.pendingCount().catch(() => 0) : 0, B ? api.birthdaysToday().catch(none) : [],
     B ? api.bvotes.list().catch(none) : [], B ? api.bvotes.myBallots().catch(none) : [], api.dm.list().catch(none),
     viewAs() ? "on" : pushState().catch(() => "unsupported"), api.discipline.myRepRequests().catch(none)]);
+  const liveEls = B ? await api.elections.live().catch(none) : [];
   const iaRep = iaRepAll.filter(r => r.status === "open" && r.interview_at && new Date(r.interview_at) > Date.now() - 6 * 36e5);
   const threads = B ? threadsAll : [];
   const dmNew = dmAll.filter(t => t.unread);
@@ -616,6 +617,7 @@ async function viewHome() {
       ${B ? "" : html`<button class="card tap row ia-get-rep" id="iaGetRep"><div class="icon-bubble">${I.shield}</div><div class="grow" style="text-align:left"><b>Notified of an IA?</b><div class="small muted">Get a Union Rep. The executive board is notified right away.</div></div>${I.chev}</button>`}
       ${!B && dmNew.length ? html`<a class="card tap row dm-card" href="${dmNew.length === 1 ? "#/inbox/" + dmNew[0].id : "#/messages"}"><div class="icon-bubble">✉️</div><div class="grow"><b>${dmNew.length === 1 ? "New message from the board" : dmNew.length + " new messages from the board"}</b><div class="small muted">${dmNew.length === 1 ? dmNew[0].subject : "Tap to read them"}</div></div>${I.chev}</a>` : ""}
       ${waiting.map(p => html`<div class="card callout"><div class="small" style="opacity:.8">VOTE OPEN · closes in ${until(p.closes_at)}</div><h2 style="margin:6px 0 12px">${p.title}</h2><a class="btn btn-sm" href="#/votes/${p.id}">Cast your secret ballot</a></div>`)}
+      ${liveEls.map(liveResultsCard)}
       ${isBoard() ? html`<section class="board-zone" aria-label="Board only">
         <div class="board-zone-head">${I.lock}<b>Board only</b><span class="grow">Visible to board members and administrators</span></div>
         ${(() => { const a = annualMeetingDue(events); return a ? html`<div class="card annual-due"><div class="row" style="gap:10px;align-items:flex-start"><span class="annual-ico">🗓️</span><div class="grow">
@@ -1118,6 +1120,14 @@ const EL_STATE = { nominating: "Nominations open", confirming: "Board confirming
 const elBadge = s => html`<span class="badge ${s === "nominating" || s === "voting" ? "b-open" : s === "confirming" ? "b-gold" : "b-closed"}">${EL_STATE[s] || s}</span>`;
 const electionCard = e => html`<a class="card tap" href="#/elections/${e.id}"><div class="meta">${elBadge(e.state)}${e.state === "nominating" && !e.my_nominee ? html`<span class="badge b-rejected">Nominate someone</span>` : ""}</div>
   <h2>${e.seat}</h2><div class="small muted">${e.state === "nominating" ? `Nominations close ${fmtDate(e.nominations_close)} · in ${until(e.nominations_close)}` : e.state === "confirming" ? "Nominations closed. The board is confirming who accepted." : e.state === "voting" ? "Tap to vote" : ""}</div></a>`;
+// Running totals for the Election Official during an open election vote. Never who voted for whom.
+const liveResultsCard = r => { const total = (r.counts || []).reduce((a, b) => a + b, 0);
+  const rows = [...r.options.slice(0, -1).map((o, i) => ({ name: o, n: r.counts?.[i] || 0 })), ...r.writeins.map(w => ({ name: w.name + " (write-in)", n: w.votes }))].sort((a, b) => b.n - a.n);
+  return html`<div class="card live-results"><div class="row" style="justify-content:space-between;gap:8px"><b>🗳️ Live results: ${r.seat}</b><span class="badge b-open">Live</span></div>
+    <div class="small muted" style="margin:2px 0 8px">Election Official only · closes ${fmtDate(r.closes_at)} · ${r.turnout} of ${r.eligible} voted</div>
+    ${rows.map(x => { const pct = total ? Math.round(100 * x.n / total) : 0; return html`<div class="result"><div class="lbl"><span>${x.name}</span><span>${x.n} · ${pct}%</span></div><div class="bar"><span style="width:${pct}%"></span></div></div>`; })}
+    <p class="small muted" style="margin:8px 0 0">Totals only; the app never knows who voted for whom. Keep these to yourself until voting closes. This disappears when the election ends.</p>
+    <a class="small" href="#/elections/${r.election_id}">Open the election ›</a></div>`; };
 function nextFivePm(days) { const d = new Date(Date.now() + days * 864e5); d.setHours(17, 0, 0, 0); return d; }
 function viewElectionNew() {
   if (!isAdmin()) return { title: "Fill an open seat", back: true, body: html`<div class="err">Only administrators can start an election.</div>` };
@@ -1151,7 +1161,8 @@ function viewElectionNew() {
   };
 }
 async function viewElection(id) {
-  const e = (await api.elections.list()).find(x => x.id === id);
+  const [all, lives] = await Promise.all([api.elections.list(), isBoard() ? api.elections.live().catch(() => []) : []]);
+  const e = all.find(x => x.id === id), live = lives.find(x => x.election_id === id);
   if (!e) return { title: "Election", back: true, body: html`<div class="empty">This election wasn't found.</div>` };
   const B = isBoard(), A = isAdmin();
   const people = [...S.names.values()].filter(n => n.full_name).sort((a, b) => a.full_name.localeCompare(b.full_name));
@@ -1173,6 +1184,7 @@ async function viewElection(id) {
             ${people.filter(n => n.id !== S.me.id).map(n => html`<option value="${n.id}" ${e.my_nominee === n.id ? "selected" : ""}>${n.full_name}</option>`)}</select>
           <div class="hint">Nominees must be members in good standing. A nomination doesn't need a second (By-Law 10). The board will ask the person if they accept.</div>
           <button class="btn btn-primary btn-block">${e.my_nominee ? "Change my nomination" : "Submit nomination"}</button></form>` : ""}
+      ${live ? liveResultsCard(live) : ""}
       ${e.state === "confirming" && !B ? html`<div class="card"><p style="margin:0">Nominations are closed. The board is confirming who accepted. You'll be notified when voting opens.</p></div>` : ""}
       ${(e.state === "voting" || e.state === "closed") && e.poll_id ? html`<div class="card"><h2 style="margin-top:0">Nominees</h2><p>${accepted.map(n => n.name).join(", ") || "None"}</p>
           <a class="btn btn-gold btn-block" href="#/votes/${e.poll_id}">${e.state === "voting" ? "Go to the vote" : "See the result"}</a>
@@ -1306,10 +1318,10 @@ async function viewPoll(id) {
       ${body}
       ${p.status !== "closed" ? html`<div class="turnout"><span>${p.turnout} of ${p.eligible} members have voted</span><span>${p.eligible ? Math.round(100 * p.turnout / p.eligible) : 0}%</span></div>` : ""}
       ${isAdmin() ? html`<div class="section-title"><h2>Admin</h2></div><div class="btn-row">
-        <button class="btn btn-sm btn-ghost" id="who">Who has voted</button>
+        ${p.allow_writein && p.status !== "closed" ? "" : html`<button class="btn btn-sm btn-ghost" id="who">Who has voted</button>`}
         ${p.status !== "closed" ? html`<button class="btn btn-sm btn-ghost" id="closeP">Close voting now</button>` : ""}
         <button class="btn btn-sm btn-danger" id="delP">Delete vote</button></div>
-        <p class="hint">The voter list shows names only. Choices are never stored with names.</p>` : ""}`,
+        <p class="hint">${p.allow_writein && p.status !== "closed" ? "For an election, the list of who has voted opens when voting closes, so it can't be matched against the live totals." : "The voter list shows names only. Choices are never stored with names."}</p>` : ""}`,
     mount(root) {
       $("#postRes", root)?.addEventListener("click", () => newAnnouncement({ heading: "Post vote results", title: resTitle, body: resultsText(p) }));
       const isWi = i => p.allow_writein && i === p.options.length - 1;

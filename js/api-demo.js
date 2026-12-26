@@ -355,6 +355,19 @@ export const api = {
           my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees };
       }));
     },
+    async live() {
+      const m = me(); const out = [];
+      for (const e of db.elections || []) {
+        if (this._st(e) !== "voting") continue;
+        if (!(m.role === "admin" || (m.title === "Vice President" && e.seat !== "Vice President"))) continue;
+        if ((e.answers || {})[m.id] === "accepted") continue;
+        const p = db.polls.find(x => x.id === e.poll_id);
+        out.push({ election_id: e.id, seat: e.seat, poll_id: p.id, closes_at: p.closes_at, options: p.options, counts: db.tallies[p.id],
+          writeins: Object.values((db.writeins || {})[p.id] || {}).sort((a, b) => b.votes - a.votes),
+          turnout: db.voters.filter(v => v.poll_id === p.id).length, eligible: Math.max(db.profiles.filter(x => x.active).length, 62) });
+      }
+      return wait(out);
+    },
     async create(f) {
       need(isAdmin(), "Only an administrator can start an election.");
       need(new Date(f.nominations_close) > new Date(), "Nominations must close in the future.");

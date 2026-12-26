@@ -184,6 +184,7 @@ export const api = {
 
   elections: {
     async list() { return check(await sb.rpc("election_list")) || []; },
+    async live() { return check(await sb.rpc("election_live")) || []; },
     async create(f) { return check(await sb.rpc("election_create", { p_seat: f.seat, p_details: f.details, p_nominations_close: f.nominations_close })); },
     async nominate(id, nominee) { check(await sb.rpc("election_nominate", { p_id: id, p_nominee: nominee })); },
     async setNominee(id, user, status) { check(await sb.rpc("election_set_nominee", { p_id: id, p_user: user, p_status: status })); },
