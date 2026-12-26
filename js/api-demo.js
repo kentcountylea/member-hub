@@ -356,6 +356,7 @@ export const api = {
           .filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
         return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, poll_id: e.poll_id || null, created_at: e.created_at,
           my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees,
+          declined: Object.entries(e.answers || {}).filter(([, s]) => s === "declined").map(([u]) => u),
           my_status: ids.includes(db.me) ? (e.answers || {})[db.me] || "pending" : null, my_responded_at: (e.meta || {})[db.me]?.at || null };
       }));
     },
@@ -380,6 +381,7 @@ export const api = {
     },
     async nominate(id, nominee) {
       const e = db.elections.find(x => x.id === id); need(this._st(e) === "nominating", "Nominations are closed.");
+      need((e.answers || {})[nominee] !== "declined", (db.profiles.find(p => p.id === nominee)?.full_name || "This member") + " has declined the nomination for this election.");
       e.noms = (e.noms || []).filter(n => n.by !== db.me); e.noms.push({ by: db.me, nominee }); save(); return wait();
     },
     async setNominee(id, user, status) {

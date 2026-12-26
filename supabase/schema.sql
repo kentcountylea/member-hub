@@ -3492,6 +3492,8 @@ language sql stable security definer set search_path = public as $$
       'nominations_close', e.nominations_close, 'poll_id', e.poll_id, 'created_at', e.created_at,
       'my_nominee', (select n.nominee_id from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
       'my_status', (select n.status from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
+      -- Who declined this election's nomination, so members see it when they pick that person.
+      'declined', (select coalesce(jsonb_agg(n.user_id), '[]'::jsonb) from public.election_nominees n where n.election_id = e.id and n.status = 'declined'),
       'my_responded_at', (select n.responded_at from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
       -- Members see only accepted nominees. The board also sees everyone nominated, how many nominations each got, and their answer.
       'nominees', (select coalesce(jsonb_agg(jsonb_build_object(
@@ -3539,6 +3541,9 @@ begin
   if e.id is null then raise exception 'Election not found.'; end if;
   if public.election_state(e) <> 'nominating' then raise exception 'Nominations are closed.'; end if;
   if not exists (select 1 from public.profiles where id = p_nominee and active) then raise exception 'Pick an active member.'; end if;
+  if exists (select 1 from public.election_nominees where election_id = p_id and user_id = p_nominee and status = 'declined') then
+    raise exception '% has declined the nomination for this election.', (select full_name from public.profiles where id = p_nominee);
+  end if;
   insert into public.election_nominations(election_id, nominator_id, nominee_id) values (p_id, auth.uid(), p_nominee)
   on conflict (election_id, nominator_id) do update set nominee_id = excluded.nominee_id;
   insert into public.election_nominees(election_id, user_id) values (p_id, p_nominee) on conflict do nothing;
