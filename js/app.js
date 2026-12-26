@@ -172,6 +172,8 @@ async function boot() {
   const voteId = new URLSearchParams(location.search).get("vote");
   const joinCode = (new URLSearchParams(location.search).get("join") || "").trim().toUpperCase();
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
+  // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
+  if (new URLSearchParams(location.search).has("request")) S.wantRequest = true;
   S.session = await api.init(async (event, session) => {
     if (event === "PASSWORD_RECOVERY") { S.recovery = true; }
     const was = !!S.session; S.session = session;
@@ -183,7 +185,7 @@ async function boot() {
     try { const c = JSON.parse(localStorage.getItem(HOME_CACHE) || "null"); if (c && c.uid === S.session.user?.id && Date.now() - c.at < 30 * 864e5) app.innerHTML = c.html; } catch {}
   }
   if (S.session) await loadMe();
-  if (S.joinCode && S.session) { S.joinCode = null; history.replaceState(null, "", location.pathname + location.hash); }
+  if ((S.joinCode || S.wantRequest) && S.session) { S.joinCode = null; S.wantRequest = false; history.replaceState(null, "", location.pathname + location.hash); }
   // Arriving from an emailed voting link: open that vote.
   if (voteId && /^[0-9a-f-]{8,40}$/i.test(voteId)) history.replaceState(null, "", location.pathname + "#/votes/" + voteId);
   else if (linkErr) history.replaceState(null, "", location.pathname + "#/votes");
@@ -269,7 +271,7 @@ const ROUTES = [
   [/^#\/board$/, () => viewThreads()], [/^#\/board\/(.+)$/, m => viewThread(m[1])],
   [/^#\/community$/, () => viewCommunity()], [/^#\/community\/(.+)$/, m => viewPost(m[1])],
   [/^#\/more$/, () => viewMore()], [/^#\/card$/, () => viewCard()], [/^#\/docs$/, () => viewDocs()], [/^#\/directory$/, () => viewDirectory()],
-  [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
+  [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/share$/, () => viewShare()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
   [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
   [/^#\/admin\/moderation$/, () => viewModeration()], [/^#\/admin\/audit$/, () => viewAudit()], [/^#\/admin\/push$/, () => viewPushSetup()],
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
@@ -335,6 +337,7 @@ function renderAuth() {
   const panel = $("#panel");
   if (recovering) return showReset(panel);
   if (S.joinCode) { const c = S.joinCode; S.joinCode = null; history.replaceState(null, "", location.pathname + location.hash); return acceptInvite(panel, c); }
+  if (S.wantRequest) { S.wantRequest = false; history.replaceState(null, "", location.pathname + location.hash); return showRequest(panel); }
   showSignIn(panel);
 }
 // Opened from an invite link or QR code: a "Join the FOPLC" welcome with one Confirm button.
@@ -1593,6 +1596,7 @@ function viewMore() {
       <div class="card list">
         ${item("#/bargain", I.survey, "2027 Bargaining Priorities")}
         ${item("#/decisions", I.vote, html`Board decisions<div class="small muted">What the board voted on between meetings</div>`)}
+        ${item("#/share", I.people, html`Invite a coworker<div class="small muted">QR code, link and printable poster</div>`)}
         ${item("#/about", I.shield, "How voting & privacy work")}
       </div>
       ${isBoard() ? html`<div class="card list">
@@ -2621,7 +2625,7 @@ async function viewReps() {
 
 function showRequest(panel) {
   panel.innerHTML = rend(html`<h2 style="margin-top:0">Request an invite</h2>
-    <p class="small muted">For KCSO FOPLC members who don't have an invite code yet. A board member reviews each request and emails you a code.</p>
+    <p class="small muted">For KCSO FOPLC members who don't have an invite code yet. A board member checks each request, then texts or emails you a personal link to create your account.</p>
     <form id="rf"><label for="rn">Full name</label><input id="rn" required maxlength="120" autocomplete="name">
     <label for="rb">Badge number</label><input id="rb" maxlength="30">
     <label for="re">Email</label><input id="re" type="email" required autocomplete="email">
@@ -2629,13 +2633,13 @@ function showRequest(panel) {
     <label for="rt">Anything the board should know? <span class="muted">(optional)</span></label><input id="rt" maxlength="500" placeholder="e.g. Hired in October, road patrol">
     <div id="msg"></div>
     <button class="btn btn-primary btn-block" style="margin-top:16px">Send request</button></form>
-    <p class="center small" style="margin-top:14px"><a href="#" id="backIn">Back to sign in</a></p>`);
+    <p class="center small" style="margin-top:14px">Already have an account or an invite code? <a href="#" id="backIn">Sign in</a></p>`);
   $("#backIn", panel).onclick = e => { e.preventDefault(); showSignIn(panel); };
   $("#rf", panel).onsubmit = async e => {
     e.preventDefault();
     try {
       await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value }));
-      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it and email you an invite code. If you don't hear back in a few days, contact a board member.</p>
+      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. If you don't hear back in a few days, contact a board member.</p>
         <button class="btn btn-ghost btn-block" id="backIn">Back to sign in</button></div>`);
       $("#backIn", panel).onclick = () => showSignIn(panel);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
@@ -2644,9 +2648,9 @@ function showRequest(panel) {
 function sendMemberInvite(r, code) {
   const i = { code, full_name: r.full_name };
   const mailto = `mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent(`Your ${C.appName} invite`)}&body=${encodeURIComponent(inviteMessage(i))}`;
-  modal(html`<h2>Send ${r.full_name}'s invite</h2><p class="small muted">Their one-time code is <b>${code}</b>. Send it to the email they gave: ${r.email}</p>
-    <a class="btn btn-primary btn-block" href="${mailto}">✉️ Open email to ${r.email}</a>
-    <a class="btn btn-ghost btn-block" style="margin-top:8px" href="sms:?&body=${encodeURIComponent(inviteMessage(i))}">💬 Text it instead</a>
+  modal(html`<h2>Send ${r.full_name}'s invite</h2><p class="small muted">Their one-time code is <b>${code}</b>. Text or email it to them.</p>
+    <a class="btn btn-primary btn-block" href="sms:${String(r.phone || "").replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(inviteMessage(i))}">💬 Text it${r.phone ? " to " + r.phone : ""}</a>
+    <a class="btn btn-ghost btn-block" style="margin-top:8px" href="${mailto}">✉️ Email it to ${r.email}</a>
     ${navigator.share ? html`<button class="btn btn-ghost btn-block" id="shr" style="margin-top:8px">Share another way (text message…)</button>` : ""}
     <button class="btn btn-ghost btn-block" id="cpy" style="margin-top:8px">Copy invitation</button>
     <button class="btn btn-ghost btn-block" data-close style="margin-top:8px">Done</button>`,
@@ -2661,7 +2665,7 @@ async function viewInviteRequests() {
   const pend = list.filter(r => r.status === "pending"), done = list.filter(r => r.status !== "pending").slice(0, 30);
   return {
     title: "Invite requests", back: true,
-    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Check they're a KCSO FOPLC member before approving. Approving creates a one-time member code and opens your email to send it.</p>
+    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Check they're a KCSO FOPLC member before approving. Approving creates a one-time member code for you to text or email.</p>
       ${pend.length ? pend.map(r => html`<div class="card"><b>${r.full_name}</b>${r.badge_number ? html` <span class="muted">#${r.badge_number}</span>` : ""}
         <div class="small muted">${r.email}${r.phone ? " · " + r.phone : ""} · ${ago(r.created_at)}</div>${r.note ? html`<div class="small" style="margin-top:4px">${r.note}</div>` : ""}
         <div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-danger" data-no="${r.id}">Decline</button><button class="btn btn-sm btn-primary" data-ok="${r.id}">${I.check} Approve & send code</button></div></div>`)
@@ -3769,6 +3773,27 @@ function drawInviteQr(i, email, phone) {
       else sh.onclick = async () => { const f = await file(); if (navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], text: inviteMessage(i) }); } catch {} } else toast("This device can't share images. Use Save QR image."); };
       $("#qrback", m).onclick = () => { close(); emailInvite(i, email, phone); };
     });
+}
+// One QR code for everyone. It carries no invite code: it only opens the request form, and the board approves each person.
+const requestLink = () => appUrl() + "?request=1";
+const shareMessage = () => `Join me on the ${C.appName}: union news, votes and a direct line to the board.\n\nRequest your invite here. A board member approves each request:\n${requestLink()}`;
+async function viewShare() {
+  let ok = true; try { await loadQr(); } catch { ok = false; }
+  return {
+    title: "Invite a coworker", back: true,
+    body: html`<div class="card center"><h2 style="margin-top:0">Scan to request an invite</h2>
+        ${ok ? html`<div class="qr-box">${raw(qrSvg(requestLink()))}</div>` : html`<div class="err">Couldn't load the QR code. The buttons below still work.</div>`}
+        <p class="small muted" style="margin:12px 0 0">Have them point their phone camera at this. They fill in a short form, and a board member approves them before they can get in.</p></div>
+      <button class="btn btn-primary btn-block" id="shLink">${navigator.share ? "Share the link" : "Copy the link"}</button>
+      <a class="btn btn-ghost btn-block" style="margin-top:8px" href="flyer/join-poster.pdf" target="_blank" rel="noopener">${I.download} Open the printable poster</a>
+      <p class="small muted center" style="margin-top:12px">Share it with KCSO FOPLC members only. The code never expires and can be used by any number of people.</p>`,
+    mount(root) {
+      $("#shLink", root).onclick = async () => {
+        if (navigator.share) { try { await navigator.share({ text: shareMessage() }); return; } catch (e) { if (e.name === "AbortError") return; } }
+        try { await navigator.clipboard.writeText(shareMessage()); toast("Copied. Paste it into a text or email."); } catch { toast(requestLink()); }
+      };
+    }
+  };
 }
 function inviteMessage(i) {
   return `You're invited to the ${C.appName}${i.full_name ? `, ${i.full_name.split(" ")[0]}` : ""}.\n\nTap this link to accept and create your account:\n${inviteLink(i.code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap "Join with invite code" and enter: ${i.code}\n\nThis invite works once and is just for you.`;

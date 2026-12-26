@@ -1454,8 +1454,8 @@ begin
      or exists (select 1 from public.invite_requests where email = p_email and status = 'pending') then
     return;
   end if;
-  if (select count(*) from public.invite_requests where ip is not distinct from v_ip and created_at > now() - interval '1 hour') >= 3
-     or (select count(*) from public.invite_requests where status = 'pending') >= 200 then
+  if (select count(*) from public.invite_requests where ip is not distinct from v_ip and created_at > now() - interval '1 hour') >= 40  -- a whole shift can share one station Wi-Fi address
+     or (select count(*) from public.invite_requests where status = 'pending') >= 400 then
     raise exception 'Too many requests right now. Please try again later or contact a board member.';
   end if;
   insert into public.invite_requests(full_name, badge_number, email, phone, note, ip)
