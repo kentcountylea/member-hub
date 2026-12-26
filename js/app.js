@@ -177,6 +177,7 @@ async function boot() {
   S.session = await api.init(async (event, session) => {
     if (event === "PASSWORD_RECOVERY") { S.recovery = true; }
     const was = !!S.session; S.session = session;
+    if (session) { S.joinCode = null; S.wantRequest = false; }
     if (!session) { S.me = null; localStorage.removeItem(HOME_CACHE); render(); return; }
     if (!was || event === "SIGNED_IN" || event === "USER_UPDATED") { await loadMe(); render(); }
   });
@@ -336,8 +337,10 @@ function renderAuth() {
   bindDemo();
   const panel = $("#panel");
   if (recovering) return showReset(panel);
-  if (S.joinCode) { const c = S.joinCode; S.joinCode = null; history.replaceState(null, "", location.pathname + location.hash); return acceptInvite(panel, c); }
-  if (S.wantRequest) { S.wantRequest = false; history.replaceState(null, "", location.pathname + location.hash); return showRequest(panel); }
+  // Startup can draw this screen twice, so the invite or request stays pending until they pick Sign in or sign in.
+  if (S.joinCode || S.wantRequest) history.replaceState(null, "", location.pathname + location.hash);
+  if (S.joinCode) return acceptInvite(panel, S.joinCode);
+  if (S.wantRequest) return showRequest(panel);
   showSignIn(panel);
 }
 // Opened from an invite link or QR code: a "Join the FOPLC" welcome with one Confirm button.
@@ -365,6 +368,7 @@ function authTabs(on) {
 function wireTabs(panel) { $$(".tabs button", panel).forEach(b => b.onclick = () => b.dataset.t === "in" ? showSignIn(panel) : showJoin(panel)); }
 
 function showSignIn(panel) {
+  S.joinCode = null; S.wantRequest = false;
   panel.innerHTML = rend(html`${authTabs("in")}
     <form id="f"><label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
     <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
