@@ -4179,3 +4179,19 @@ begin
 end $$;
 revoke all on function public.employee_join_check2(text, text, text) from public;
 grant execute on function public.employee_join_check2(text, text, text) to anon, authenticated;
+
+
+-- =====================================================================
+-- 39. VOTE REMINDERS
+-- The hourly event-reminders function reminds members who haven't voted
+-- yet, by app and email, 7 days and 3 days before a member vote closes and
+-- on its last day. Only members in good standing; never says anything about
+-- how anyone voted. Each reminder goes once (email_log).
+-- =====================================================================
+create or replace function public.poll_reminder_targets(p_poll uuid) returns table (id uuid, email text)
+language sql stable security definer set search_path = public as $$
+  select p.id, p.email from public.profiles p
+   where p.active and public.dues_eligible(p.id)
+     and not exists (select 1 from public.poll_voters v where v.poll_id = p_poll and v.user_id = p.id)
+$$;
+revoke all on function public.poll_reminder_targets(uuid) from public, anon, authenticated;

@@ -12,6 +12,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
+import nodemailer from "npm:nodemailer@6.9.16";
 
 const SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -59,7 +60,8 @@ Deno.serve(async (req) => {
     }
     const birthdays = await sendBirthdays(now);
     const boardVotes = await closeBoardVotes();
-    return json({ checked: events?.length ?? 0, reminded, sent, removed, birthdays, boardVotes });
+    const voteReminders = await remindVoters(now);
+    return json({ checked: events?.length ?? 0, reminded, sent, removed, birthdays, boardVotes, voteReminders });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e) }, 500);
@@ -121,4 +123,65 @@ async function closeBoardVotes() {
     }));
   }
   return (ids ?? []).length;
+}
+
+// ---- Vote reminders: 7 days and 3 days before a member vote closes, and on its last day ----
+// Only to members in good standing who haven't voted yet, by app and email. Each goes once.
+const MAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
+const MAIL_PASS = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
+const MAIL_NAME = Deno.env.get("MAIL_FROM_NAME") || "KCSO FOPLC Member Hub";
+const APP_URL = (Deno.env.get("APP_URL") || "").replace(/\/?$/, "/");
+const mailer = MAIL_USER && MAIL_PASS
+  ? nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: MAIL_USER, pass: MAIL_PASS } })
+  : null;
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const STAGES = [
+  { key: "last", hours: 24, title: "⏰ Last day to vote", lead: "Voting closes" },
+  { key: "3d", hours: 72, title: "🗳️ 3 days left to vote", lead: "Voting closes" },
+  { key: "7d", hours: 168, title: "🗳️ One week left to vote", lead: "Voting closes" },
+];
+
+async function remindVoters(now: Date) {
+  const hour = +new Intl.DateTimeFormat("en-US", { timeZone: "America/Detroit", hour: "2-digit", hourCycle: "h23" }).format(now);
+  const { data: polls, error } = await db.from("polls").select("id, title, opens_at, closes_at")
+    .is("closed_early_at", null).lte("opens_at", now.toISOString()).gt("closes_at", now.toISOString());
+  if (error) throw error;
+  let n = 0;
+  for (const p of polls ?? []) {
+    const left = (new Date(p.closes_at).getTime() - now.getTime()) / 3600_000;
+    const length = (new Date(p.closes_at).getTime() - new Date(p.opens_at).getTime()) / 3600_000;
+    const stage = STAGES.find((s) => left <= s.hours);
+    if (!stage) continue;
+    if (length <= stage.hours + 12) continue;                       // the "vote is open" message already covered this point
+    if ((hour < 8 || hour >= 21) && left > 10) continue;            // not overnight, unless time is running out
+    const { error: dup } = await db.from("email_log").insert({ key: `poll_remind:${p.id}:${stage.key}` });
+    if (dup) continue;                                              // already sent
+    const { data: targets } = await db.rpc("poll_reminder_targets", { p_poll: p.id });
+    const ids = (targets ?? []).map((t: { id: string }) => t.id);
+    if (!ids.length) continue;
+    const closes = new Date(p.closes_at).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const msg = { title: stage.title, body: `${String(p.title).slice(0, 90)} · closes ${closes}`, url: "#/votes/" + p.id, tag: "poll-remind-" + p.id };
+    const { data: subs } = await db.from("push_subscriptions").select("id, endpoint, p256dh, auth").in("user_id", ids);
+    await Promise.allSettled((subs ?? []).map(async (s) => {
+      try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg), { TTL: 60 * 60 * 12 }); }
+      catch (err) { const code = (err as { statusCode?: number }).statusCode; if (code === 404 || code === 410) await db.from("push_subscriptions").delete().eq("id", s.id); }
+    }));
+    if (mailer) {
+      const to = [...new Set((targets ?? []).map((t: { email: string | null }) => (t.email ?? "").toLowerCase()).filter((e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)))] as string[];
+      const from = `"${MAIL_NAME.replace(/"/g, "")}" <${MAIL_USER}>`;
+      const subject = `${stage.key === "last" ? "Last day to vote" : stage.key === "3d" ? "3 days left to vote" : "One week left to vote"}: ${String(p.title).slice(0, 80)}`;
+      const lines = [stage.title.replace(/^\S+\s/, ""), String(p.title), `${stage.lead} ${closes}. You haven't voted yet.`, "Tap the button to open the vote in the Member Hub. Your ballot is secret."];
+      const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">${lines.map((l, i) => i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`).join("")}
+        ${APP_URL ? `<p style="margin:22px 0"><a href="${esc(APP_URL + "?vote=" + p.id)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Open the vote</a></p>` : ""}
+        <p style="color:#5b6b80;font-size:13px;margin-top:24px">Sent by the ${esc(MAIL_NAME)} because you haven't voted yet. Once you vote, the reminders stop.</p></div>`;
+      const text = [...lines, ...(APP_URL ? ["Open the vote: " + APP_URL + "?vote=" + p.id] : [])].join("\n\n");
+      for (let i = 0; i < to.length; i += 50) {
+        const batch = to.slice(i, i + 50);
+        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
+        catch (e) { console.error("reminder email failed", (e as Error).message); }
+      }
+    }
+    n++;
+  }
+  return n;
 }
