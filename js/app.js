@@ -1166,7 +1166,7 @@ async function viewElection(id) {
         <ol class="small muted" style="margin:8px 0 0;padding-left:18px">
           <li${e.state === "nominating" ? ' style="font-weight:700;color:inherit"' : ""}>Nominations${e.state === "nominating" ? ` close ${fmtDate(e.nominations_close)}` : " closed"}</li>
           <li${e.state === "confirming" ? ' style="font-weight:700;color:inherit"' : ""}>The board confirms who accepts</li>
-          <li${e.state === "voting" ? ' style="font-weight:700;color:inherit"' : ""}>Secret-ballot vote, usually one week</li></ol></div>
+          <li${e.state === "voting" ? ' style="font-weight:700;color:inherit"' : ""}>Secret-ballot vote, usually one week, with a write-in spot</li></ol></div>
       ${e.state === "nominating" ? html`<form class="card" id="nomF"><h2 style="margin-top:0">Your nomination</h2>
           ${e.my_nominee ? html`<p class="small">${I.check} You nominated <b>${nameFor(e.my_nominee)}</b>. You can change it until nominations close.</p>` : ""}
           <label for="nom">Nominate</label><select id="nom" required><option value="">Choose a member…</option><option value="${S.me.id}" ${e.my_nominee === S.me.id ? "selected" : ""}>Myself (${S.me.full_name})</option>
@@ -1186,7 +1186,7 @@ async function viewElection(id) {
           <p class="small muted" style="margin:10px 0 0">Members don't see nomination counts, or anyone who hasn't accepted. Ask each nominee, then mark their answer.</p></div>
         ${A && e.state === "nominating" ? html`<button class="btn btn-ghost btn-block" id="closeNom">Close nominations now</button>` : ""}
         ${A && e.state === "confirming" ? html`<form class="card" id="openF"><h2 style="margin-top:0">Open the vote</h2>
-            <p class="small">${accepted.length ? html`The ballot will list: <b>${accepted.map(n => n.name).join(", ")}</b>${accepted.length === 1 ? " and Abstain (uncontested)" : ""}.` : "Mark at least one nominee as accepted first."}</p>
+            <p class="small">${accepted.length ? html`The ballot will list: <b>${accepted.map(n => n.name).join(", ")}</b>, plus a <b>Write-in</b> spot where members can type another name.` : "Mark at least one nominee as accepted first."}</p>
             <label for="vc">Voting closes</label><input id="vc" type="datetime-local" required value="${localInput(nextFivePm(7))}">
             <div class="hint">Usually one week, so every shift can vote.</div>
             ${C.vapidPublicKey ? html`<label class="check"><input type="checkbox" id="vpush" checked> Notify all members by app and email</label>` : ""}
@@ -1217,14 +1217,24 @@ async function viewElection(id) {
 
 const maskEmail = e => { const [u, d] = String(e || "").split("@"); return d ? u.slice(0, 1) + "•••@" + d : "your email"; };
 // Plain-text results for an announcement.
+// Who won. On a ballot with a write-in spot, each written-in name counts on its own,
+// so "Write-in" itself never wins. Returns { max, winners: [names] }.
+function pollWinners(p) {
+  const res = p.results || [];
+  const cands = p.options.map((o, i) => ({ name: o, n: res[i] || 0 }));
+  const list = p.allow_writein ? [...cands.slice(0, -1), ...(p.writeins || []).map(w => ({ name: w.name, n: w.votes }))] : cands;
+  const max = Math.max(0, ...list.map(c => c.n));
+  return { max, winners: max > 0 ? list.filter(c => c.n === max).map(c => c.name) : [] };
+}
 function resultsText(p) {
   const res = p.results || [];
-  const total = res.reduce((a, b) => a + b, 0), max = Math.max(0, ...res);
-  const lines = p.options.map((o, i) => { const n = res[i] || 0; return `${n === max && n > 0 ? "✓ " : "• "}${o}: ${n} vote${n === 1 ? "" : "s"} (${total ? Math.round(100 * n / total) : 0}%)`; });
-  const tie = max > 0 && res.filter(n => n === max).length > 1;
-  const lead = !total ? "No ballots were cast." : tie ? "The vote ended in a tie." : `"${p.options[res.indexOf(max)]}" received the most votes.`;
+  const total = res.reduce((a, b) => a + b, 0), { winners } = pollWinners(p);
+  const lines = p.options.map((o, i) => { const n = res[i] || 0; return `${winners.includes(o) && !(p.allow_writein && i === p.options.length - 1) ? "✓ " : "• "}${o}: ${n} vote${n === 1 ? "" : "s"} (${total ? Math.round(100 * n / total) : 0}%)`; });
+  const tie = winners.length > 1;
+  const lead = !total ? "No ballots were cast." : tie ? "The vote ended in a tie." : `"${winners[0]}" received the most votes${p.writeins?.some(w => w.name === winners[0]) ? " as a write-in" : ""}.`;
   const pct = p.eligible ? Math.round(100 * p.turnout / p.eligible) : 0;
-  return `Voting on "${p.title}" has closed. ${lead}\n\n${lines.join("\n")}\n\nBallots cast: ${total}\nTurnout: ${p.turnout} of ${p.eligible} members (${pct}%)\nVoting closed ${fmtDate(p.closed_early_at || p.closes_at)}.\n\nFull results are in the app under Votes. Ballots are secret: no one can see how any member voted.`;
+  const wis = p.writeins?.length ? "\n\nWrite-in names:\n" + p.writeins.map(w => `${winners.includes(w.name) ? "✓" : "•"} ${w.name}: ${w.votes}`).join("\n") : "";
+  return `Voting on "${p.title}" has closed. ${lead}\n\n${lines.join("\n")}${wis}\n\nBallots cast: ${total}\nTurnout: ${p.turnout} of ${p.eligible} members (${pct}%)\nVoting closed ${fmtDate(p.closed_early_at || p.closes_at)}.\n\nFull results are in the app under Votes. Ballots are secret: no one can see how any member voted.`;
 }
 // Emailed voting links. Pressing a vote button before the link was opened for this vote
 // sends a fresh link (so the newest email is on top) and shows "check your email".
@@ -1265,10 +1275,12 @@ async function viewPoll(id) {
   const posted = p.status === "closed" && isBoard() && (await api.announcements.list().catch(() => [])).some(a => a.title === resTitle);
   if (p.status === "closed") {
     const total = (p.results || []).reduce((a, b) => a + b, 0);
-    const max = Math.max(...(p.results || [0]));
+    const { winners } = pollWinners(p);
+    const won = (o, i) => winners.includes(o) && !(p.allow_writein && i === p.options.length - 1);
     body = html`<div class="section-title"><h2>Final results</h2></div>
       <div class="card">${p.options.map((o, i) => { const n = p.results?.[i] || 0; const pct = total ? Math.round(100 * n / total) : 0;
-        return html`<div class="result"><div class="lbl"><span>${o}${n === max && n > 0 ? " ✓" : ""}</span><span>${n} · ${pct}%</span></div><div class="bar ${n === max && n > 0 ? "win" : ""}"><span style="width:${pct}%"></span></div></div>`; })}
+        return html`<div class="result"><div class="lbl"><span>${o}${won(o, i) ? " ✓" : ""}</span><span>${n} · ${pct}%</span></div><div class="bar ${won(o, i) ? "win" : ""}"><span style="width:${pct}%"></span></div></div>`; })}
+      ${p.writeins?.length ? html`<div class="small" style="margin-top:10px"><b>Write-in names</b>${p.writeins.map(w => html`<div class="row" style="justify-content:space-between"><span>${w.name}${winners.includes(w.name) ? " ✓" : ""}</span><span>${w.votes}</span></div>`)}</div>` : ""}
       <div class="turnout"><span>${total} ballots cast</span><span>${p.turnout} of ${p.eligible} members (${p.eligible ? Math.round(100 * p.turnout / p.eligible) : 0}%)</span></div></div>
       ${p.my_receipt ? html`<p class="small muted center">You voted · receipt <span class="receipt">${p.my_receipt}</span></p>` : ""}
       ${isBoard() ? (posted ? html`<p class="small muted center">${I.check} Results were posted to Announcements.</p>`
@@ -1283,6 +1295,7 @@ async function viewPoll(id) {
     body = html`${needLink ? linkNote() : linkOn ? html`<p class="small muted center">${I.check} Email verified. You can vote.</p>` : ""}
       <form class="card" id="vf"><h3>Your choice</h3>
       ${p.options.map((o, i) => html`<label class="option ${pre === i && !needLink ? "sel" : ""}"><input type="radio" name="opt" value="${i}" required ${pre === i && !needLink ? "checked" : ""}> ${o}</label>`)}
+      ${p.allow_writein ? html`<input id="wi" maxlength="80" autocomplete="off" placeholder="Write-in: type the person's name" ${pre === p.options.length - 1 && !needLink ? "" : "hidden"} style="margin-top:6px">` : ""}
       <div class="secret-seal">${I.lock}<div>Your choice is added to the count anonymously. Once you submit, it can't be changed.</div></div>
       <button class="btn btn-gold btn-block">Submit secret ballot</button></form>`;
   }
@@ -1299,14 +1312,20 @@ async function viewPoll(id) {
         <p class="hint">The voter list shows names only. Choices are never stored with names.</p>` : ""}`,
     mount(root) {
       $("#postRes", root)?.addEventListener("click", () => newAnnouncement({ heading: "Post vote results", title: resTitle, body: resultsText(p) }));
-      $$(".option input", root).forEach(r => r.onchange = () => $$(".option", root).forEach(o => o.classList.toggle("sel", o.contains(r) ? r.checked : false)));
+      const isWi = i => p.allow_writein && i === p.options.length - 1;
+      $$(".option input", root).forEach(r => r.onchange = () => {
+        $$(".option", root).forEach(o => o.classList.toggle("sel", o.contains(r) ? r.checked : false));
+        const wi = $("#wi", root); if (wi) { wi.hidden = !isWi(+r.value); if (!wi.hidden) wi.focus(); }
+      });
       const vf = $("#vf", root);
       if (vf) vf.onsubmit = async e => {
         e.preventDefault(); const sel = vf.querySelector("input:checked"); if (!sel) return;
         if (needLink) { rememberChoice("poll", p.id, +sel.value); return busy(e.submitter, () => voteLinkPopup("poll", p.id)); }
-        const choice = p.options[+sel.value];
+        const wiName = isWi(+sel.value) ? ($("#wi", root)?.value || "").trim().replace(/\s+/g, " ") : "";
+        if (isWi(+sel.value) && wiName.length < 2) { toast("Type the name of the person you're writing in."); $("#wi", root)?.focus(); return; }
+        const choice = wiName ? "Write-in: " + wiName : p.options[+sel.value];
         if (!await confirmBox("Submit your ballot?", `You are voting: “${choice}”. This can't be changed after you submit.`, "Submit ballot")) return;
-        const r = await busy(e.submitter, () => api.polls.vote(p.id, +sel.value)).catch(err => { if (/voting link/.test(err.message)) render(); throw err; });
+        const r = await busy(e.submitter, () => api.polls.vote(p.id, +sel.value, wiName)).catch(err => { if (/voting link/.test(err.message)) render(); throw err; });
         forgetChoice("poll", p.id); api.push.notify("vote_receipt", p.id).catch(() => {});
         toast("Ballot recorded · receipt " + r.receipt + ". A confirmation is on its way to " + maskEmail(S.me.email) + ".", 5000); render();
       };

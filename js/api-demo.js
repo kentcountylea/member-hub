@@ -376,8 +376,9 @@ export const api = {
       const e = db.elections.find(x => x.id === id); need(this._st(e) === "confirming", "Close nominations before opening the vote.");
       const names = Object.entries(e.answers || {}).filter(([, s]) => s === "accepted").map(([u]) => db.profiles.find(p => p.id === u)?.full_name || "Member").sort();
       need(names.length, "Mark at least one nominee as accepted first.");
-      const pid = await api.polls.create({ title: "Election: " + e.seat, description: "Secret ballot to fill the " + e.seat + " seat. Nominees: " + names.join(", ") + ".",
-        options: names.length === 1 ? [...names, "Abstain"] : names, opens_at: now(), closes_at: closes });
+      const pid = await api.polls.create({ title: "Election: " + e.seat, description: "Secret ballot to fill the " + e.seat + " seat. Nominees: " + names.join(", ") + ". To vote for someone else, choose Write-in and type their name.",
+        options: [...names, "Write-in"], opens_at: now(), closes_at: closes });
+      db.polls.find(x => x.id === pid).allow_writein = true;
       e.poll_id = pid; e.status = "voting"; save(); return pid;
     },
     async cancel(id) { need(isAdmin(), "Only an administrator can cancel an election."); const e = db.elections.find(x => x.id === id); e.status = "cancelled"; save(); return wait(); }
@@ -389,7 +390,8 @@ export const api = {
         const st = status(p);
         return { ...p, status: st, turnout: (db.tallies[p.id] || []).reduce((a, b) => a + b, 0), eligible: Math.max(eligible, 62),
           my_receipt: db.voters.find(v => v.poll_id === p.id && v.user_id === db.me)?.receipt || null,
-          results: st === "closed" ? db.tallies[p.id] : null };
+          results: st === "closed" ? db.tallies[p.id] : null,
+          writeins: st === "closed" && p.allow_writein ? Object.values((db.writeins || {})[p.id] || {}).sort((a, b) => b.votes - a.votes) : null };
       }).sort((a, b) => ({ open: 0, upcoming: 1, closed: 2 }[a.status] - { open: 0, upcoming: 1, closed: 2 }[b.status]) || b.closes_at.localeCompare(a.closes_at)));
     },
     async create(p) {
@@ -398,12 +400,18 @@ export const api = {
       const id = uuid(); db.polls.push({ id, ...p, opens_at: p.opens_at || now(), closed_early_at: null, created_at: now() });
       db.tallies[id] = p.options.map(() => 0); log("poll.created", { poll: p.title }); save(); return id;
     },
-    async vote(id, opt) {
+    async vote(id, opt, writein) {
       const p = db.polls.find(x => x.id === id);
       need(status(p) === "open", "Voting is not open.");
       need(!(db.settings?.vote_email_link ?? true) || (db.verified || []).includes("poll:" + id), "For security, open the voting link we email you, then vote.");
       need(!db.voters.some(v => v.poll_id === id && v.user_id === db.me), "You have already voted on this.");
       const receipt = code(8);
+      const wi = (writein || "").trim().replace(/\s+/g, " ");
+      if (p.allow_writein && opt === p.options.length - 1) {
+        need(wi.length >= 2, "Write the name of the person you are voting for.");
+        db.writeins = db.writeins || {}; const w = (db.writeins[id] = db.writeins[id] || {}); const k = wi.toLowerCase();
+        w[k] = { name: w[k]?.name || wi, votes: (w[k]?.votes || 0) + 1 };
+      }
       db.voters.push({ poll_id: id, user_id: db.me, receipt }); db.tallies[id][opt]++; save();
       return wait({ receipt });
     },

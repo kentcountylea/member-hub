@@ -114,6 +114,18 @@ create table if not exists public.poll_tallies (
   votes         int  not null default 0,
   primary key (poll_id, option_index)
 );
+-- Write-ins (election ballots): the last choice is "Write-in" and the member types a name.
+-- Like poll_tallies, only a running count per name is kept, never who wrote it.
+alter table public.polls add column if not exists allow_writein boolean not null default false;
+create table if not exists public.poll_writein_tallies (
+  poll_id   uuid not null references public.polls(id) on delete cascade,
+  name_key  text not null,
+  name      text not null check (length(name) between 2 and 80),
+  votes     int  not null default 0,
+  primary key (poll_id, name_key)
+);
+alter table public.poll_writein_tallies enable row level security;
+-- No policies: write-in names come only from list_polls(), and only after voting closes.
 
 create table if not exists public.threads (
   id                   uuid primary key default gen_random_uuid(),
@@ -523,9 +535,11 @@ begin
   delete from public.polls where id = p_id;
 end $$;
 
-create or replace function public.cast_vote(p_poll uuid, p_option int) returns jsonb
+drop function if exists public.cast_vote(uuid, int);
+create or replace function public.cast_vote(p_poll uuid, p_option int, p_writein text default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare p public.polls%rowtype; v_receipt text := public.random_code(8);
+        v_wi text := regexp_replace(trim(coalesce(p_writein, '')), '\s+', ' ', 'g'); v_is_wi boolean;
 begin
   if not public.is_member() then raise exception 'Only active members can vote.'; end if;
   if coalesce((select value from public.app_settings where key = 'vote_email_link'), 'false'::jsonb) = 'true'::jsonb
@@ -537,6 +551,8 @@ begin
   if now() < p.opens_at then raise exception 'Voting has not opened yet.'; end if;
   if now() >= p.closes_at or p.closed_early_at is not null then raise exception 'Voting is closed.'; end if;
   if p_option < 0 or p_option >= array_length(p.options,1) then raise exception 'Invalid choice.'; end if;
+  v_is_wi := p.allow_writein and p_option = array_length(p.options,1) - 1;
+  if v_is_wi and length(v_wi) not between 2 and 80 then raise exception 'Write the name of the person you are voting for.'; end if;
 
   begin
     insert into public.poll_voters(poll_id, user_id, receipt) values (p_poll, auth.uid(), v_receipt);
@@ -544,6 +560,10 @@ begin
     raise exception 'You have already voted on this.';
   end;
   update public.poll_tallies set votes = votes + 1 where poll_id = p_poll and option_index = p_option;
+  if v_is_wi then
+    insert into public.poll_writein_tallies(poll_id, name_key, name, votes) values (p_poll, lower(v_wi), v_wi, 1)
+    on conflict (poll_id, name_key) do update set votes = public.poll_writein_tallies.votes + 1;
+  end if;
   return jsonb_build_object('receipt', v_receipt);
 end $$;
 
@@ -552,7 +572,7 @@ create or replace function public.list_polls() returns jsonb
 language sql stable security definer set search_path = public as $$
   select case when not public.is_member() then '[]'::jsonb else coalesce(jsonb_agg(row_to_json(x) order by x.sort_key, x.closes_at desc), '[]'::jsonb) end
   from (
-    select p.id, p.title, p.description, p.options, p.opens_at, p.closes_at, p.closed_early_at,
+    select p.id, p.title, p.description, p.options, p.opens_at, p.closes_at, p.closed_early_at, p.allow_writein,
            s.status,
            case s.status when 'open' then 0 when 'upcoming' then 1 else 2 end as sort_key,
            (select count(*) from public.poll_voters v where v.poll_id = p.id) as turnout,
@@ -560,7 +580,11 @@ language sql stable security definer set search_path = public as $$
            (select receipt from public.poll_voters v where v.poll_id = p.id and v.user_id = auth.uid()) as my_receipt,
            case when s.status = 'closed'
                 then (select jsonb_agg(t.votes order by t.option_index) from public.poll_tallies t where t.poll_id = p.id)
-           end as results
+           end as results,
+           case when s.status = 'closed' and p.allow_writein
+                then (select coalesce(jsonb_agg(jsonb_build_object('name', w.name, 'votes', w.votes) order by w.votes desc, w.name), '[]'::jsonb)
+                        from public.poll_writein_tallies w where w.poll_id = p.id)
+           end as writeins
     from public.polls p
     cross join lateral (select case when p.closed_early_at is not null or now() >= p.closes_at then 'closed'
                                     when now() < p.opens_at then 'upcoming' else 'open' end as status) s
@@ -3550,13 +3574,15 @@ begin
     from public.election_nominees n join public.profiles u on u.id = n.user_id
    where n.election_id = p_id and n.status = 'accepted' and u.active;
   if coalesce(cardinality(names), 0) = 0 then raise exception 'Mark at least one nominee as accepted first.'; end if;
+  if 'Write-in' = any(names) then raise exception 'A nominee can''t be named Write-in.'; end if;
   if cardinality(names) > 9 then raise exception 'A vote can list at most 9 nominees.'; end if;
   v_poll := public.create_poll('Election: ' || e.seat,
     'Secret ballot to fill the ' || e.seat || ' seat. Nominees: ' || array_to_string(names, ', ') || '.'
-      || case when cardinality(names) = 1 then ' Uncontested: choose the nominee or Abstain.' else '' end
+      || ' To vote for someone else, choose Write-in and type their name.'
       || case when e.details <> '' then E'\n\n' || e.details else '' end,
-    case when cardinality(names) = 1 then names || array['Abstain'] else names end,
+    names || array['Write-in'],
     now(), p_closes_at);
+  update public.polls set allow_writein = true where id = v_poll;
   update public.elections set poll_id = v_poll, status = 'voting' where id = p_id;
   return v_poll;
 end $$;
