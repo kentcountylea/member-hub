@@ -136,6 +136,54 @@ const mailer = MAIL_USER && MAIL_PASS
   ? nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: MAIL_USER, pass: MAIL_PASS } })
   : null;
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+// ---- Email look: navy banner with the union logo, white card, gold buttons, footer ----
+// notify and event-reminders carry the same copy of this block: change both together.
+const SIGN_OFF = "KCSO FOPLC";
+const CONTACT = "kentcountylea@gmail.com";
+const CONFIDENTIAL = "Union business. Confidential and for members only.";
+type Mail = { subject: string; lines: string[]; button?: { label: string; url: string }; buttons?: { label: string; url: string; plain?: boolean }[]; foot?: string };
+function render(m: Mail) {
+  const font = "font-family:Arial,Helvetica,sans-serif";
+  const btns = APP_URL ? [...(m.button ? [m.button] : []), ...(m.buttons ?? [])] as { label: string; url: string; plain?: boolean }[] : [];
+  const btn = (b: { label: string; url: string; plain?: boolean }) => {
+    const bg = b.plain ? "#ffffff" : "#c9a227";
+    return `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="display:inline-table;margin:0 8px 10px 0"><tr><td style="border-radius:8px;background:${bg}">`
+      + `<a href="${esc(b.url)}" style="display:inline-block;padding:13px 26px;${font};font-size:16px;font-weight:bold;color:#0b1f3a;text-decoration:none;border-radius:8px;border:2px solid ${b.plain ? "#0b1f3a" : "#c9a227"}">${esc(b.label)}</a></td></tr></table>`;
+  };
+  const [head, ...rest] = m.lines;
+  const logo = APP_URL ? `<td width="64" style="vertical-align:middle;padding-right:14px"><img src="${esc(APP_URL + "icons/logo.png")}" width="56" height="56" alt="FOP" style="display:block;width:56px;height:56px;background:#ffffff;border-radius:50%;padding:4px"></td>` : "";
+  const footLinks = [
+    ...(APP_URL ? [`<a href="${esc(APP_URL)}" style="color:#0b1f3a;font-weight:bold;text-decoration:underline">Open the Member Hub</a>`] : []),
+    `Questions? <a href="mailto:${CONTACT}" style="color:#0b1f3a;text-decoration:underline">${CONTACT}</a>`,
+  ].join(" &nbsp;·&nbsp; ");
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><title>${esc(m.subject)}</title></head>
+<body style="margin:0;padding:0;background:#eef1f5">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(rest[0] ?? "")}</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#eef1f5"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px">
+  <tr><td style="background:#0b1f3a;padding:18px 24px;border-radius:12px 12px 0 0">
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>${logo}
+      <td style="vertical-align:middle;${font}"><div style="color:#c9a227;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Kent County Sheriff's Office</div>
+      <div style="color:#ffffff;font-size:24px;font-weight:bold;letter-spacing:1px">FOPLC</div></td></tr></table>
+  </td></tr>
+  <tr><td style="background:#c9a227;height:4px;line-height:4px;font-size:0">&nbsp;</td></tr>
+  <tr><td style="background:#ffffff;padding:28px 28px 26px;border-radius:0 0 12px 12px;${font};color:#1f2d3d;font-size:16px;line-height:1.5">
+    <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0b1f3a">${esc(head ?? "")}</h1>
+    ${rest.map((l) => `<p style="margin:0 0 14px;white-space:pre-wrap">${esc(l)}</p>`).join("")}
+    ${btns.length ? `<div style="margin:22px 0 6px">${btns.map(btn).join("")}</div>` : ""}
+    <p style="margin:22px 0 0;padding-top:16px;border-top:1px solid #e3e8ef;font-weight:bold;color:#0b1f3a">${SIGN_OFF}</p>
+  </td></tr>
+  <tr><td style="padding:18px 16px 0;${font};font-size:13px;line-height:1.5;color:#5b6b80;text-align:center">
+    ${m.foot ? `<p style="margin:0 0 8px">${esc(m.foot)}</p>` : ""}
+    <p style="margin:0 0 8px">${footLinks}</p>
+    <p style="margin:0;font-style:italic">${CONFIDENTIAL}</p>
+  </td></tr>
+</table></td></tr></table></body></html>`;
+  const text = [...m.lines, ...btns.map((b) => b.label + ": " + b.url), SIGN_OFF, "--",
+    ...(m.foot ? [m.foot] : []), ...(APP_URL ? ["Open the Member Hub: " + APP_URL] : []), "Questions? " + CONTACT, CONFIDENTIAL].join("\n\n");
+  return { html, text };
+}
+
 const STAGES = [
   { key: "last", hours: 24, title: "⏰ Last day to vote", lead: "Voting closes" },
   { key: "3d", hours: 72, title: "🗳️ 3 days left to vote", lead: "Voting closes" },
@@ -172,10 +220,8 @@ async function remindVoters(now: Date) {
       const from = `"${MAIL_NAME.replace(/"/g, "")}" <${MAIL_USER}>`;
       const subject = `${stage.key === "last" ? "Last day to vote" : stage.key === "3d" ? "3 days left to vote" : "One week left to vote"}: ${String(p.title).slice(0, 80)}`;
       const lines = [stage.title.replace(/^\S+\s/, ""), String(p.title), `${stage.lead} ${closes}. You haven't voted yet.`, "Tap the button to open the vote in the Member Hub. Your ballot is secret."];
-      const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">${lines.map((l, i) => i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`).join("")}
-        ${APP_URL ? `<p style="margin:22px 0"><a href="${esc(APP_URL + "?vote=" + p.id)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Open the vote</a></p>` : ""}
-        <p style="color:#5b6b80;font-size:13px;margin-top:24px">Sent by the ${esc(MAIL_NAME)} because you haven't voted yet. Once you vote, the reminders stop.</p></div>`;
-      const text = [...lines, ...(APP_URL ? ["Open the vote: " + APP_URL + "?vote=" + p.id] : [])].join("\n\n");
+      const { html, text } = render({ subject, lines, button: { label: "Open the vote", url: APP_URL + "?vote=" + p.id },
+        foot: "Sent because you haven't voted yet. Once you vote, the reminders stop." });
       for (let i = 0; i < to.length; i += 50) {
         const batch = to.slice(i, i + 50);
         try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
@@ -214,13 +260,11 @@ async function announceNominations(now: Date) {
       const lines = ["Nominations are open for " + e.seat, `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${closes}. A nomination doesn't need a second.`,
         ...(e.details ? [String(e.details).slice(0, 600)] : []), "Once nominations close, the board confirms who accepts. Then a secret-ballot vote opens for everyone."];
       const url = APP_URL + "?election=" + e.id;
-      const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">${lines.map((l, i) => i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p style="white-space:pre-wrap">${esc(l)}</p>`).join("")}
-        ${APP_URL ? `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Make a nomination</a></p>` : ""}
-        <p style="color:#5b6b80;font-size:13px;margin-top:24px">Sent by the ${esc(MAIL_NAME)}. Don't forward this email.</p></div>`;
-      const text = [...lines, ...(APP_URL ? ["Make a nomination: " + url] : [])].join("\n\n");
+      const subject = "Nominations open: " + String(e.seat).slice(0, 80);
+      const { html, text } = render({ subject, lines, button: { label: "Make a nomination", url } });
       for (let i = 0; i < to.length; i += 50) {
         const batch = to.slice(i, i + 50);
-        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text } : { from, to: from, bcc: batch, subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text }); }
+        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
         catch (err) { console.error("nominations email failed", (err as Error).message); }
       }
     }

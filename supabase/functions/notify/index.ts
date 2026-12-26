@@ -43,14 +43,51 @@ const mailer = MAIL_USER && MAIL_PASS
   : null;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const detroit = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// ---- Email look: navy banner with the union logo, white card, gold buttons, footer ----
+// notify and event-reminders carry the same copy of this block: change both together.
+const SIGN_OFF = "KCSO FOPLC";
+const CONTACT = "kentcountylea@gmail.com";
+const CONFIDENTIAL = "Union business. Confidential and for members only.";
 type Mail = { subject: string; lines: string[]; button?: { label: string; url: string }; buttons?: { label: string; url: string; plain?: boolean }[]; foot?: string };
 function render(m: Mail) {
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">
-    ${m.lines.map((l, i) => (i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`)).join("")}
-    ${m.button && APP_URL ? `<p style="margin:22px 0"><a href="${esc(m.button.url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">${esc(m.button.label)}</a></p>` : ""}
-    ${m.buttons?.length && APP_URL ? `<p style="margin:22px 0">${m.buttons.map((b) => `<a href="${esc(b.url)}" style="${b.plain ? "background:#fff;color:#0b1f3a;border:2px solid #0b1f3a" : "background:#c9a227;color:#0b1f3a;border:2px solid #c9a227"};padding:10px 22px;border-radius:8px;text-decoration:none;font-weight:bold;display:inline-block;margin:0 8px 8px 0">${esc(b.label)}</a>`).join("")}</p>` : ""}
-    <p style="color:#5b6b80;font-size:13px;margin-top:24px">${esc(m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email.")}</p></div>`;
-  const text = [...m.lines, ...(m.button && APP_URL ? [m.button.label + ": " + m.button.url] : []), ...(APP_URL ? (m.buttons ?? []).map((b) => b.label + ": " + b.url) : []), "", m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email."].join("\n\n");
+  const font = "font-family:Arial,Helvetica,sans-serif";
+  const btns = APP_URL ? [...(m.button ? [m.button] : []), ...(m.buttons ?? [])] as { label: string; url: string; plain?: boolean }[] : [];
+  const btn = (b: { label: string; url: string; plain?: boolean }) => {
+    const bg = b.plain ? "#ffffff" : "#c9a227";
+    return `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="display:inline-table;margin:0 8px 10px 0"><tr><td style="border-radius:8px;background:${bg}">`
+      + `<a href="${esc(b.url)}" style="display:inline-block;padding:13px 26px;${font};font-size:16px;font-weight:bold;color:#0b1f3a;text-decoration:none;border-radius:8px;border:2px solid ${b.plain ? "#0b1f3a" : "#c9a227"}">${esc(b.label)}</a></td></tr></table>`;
+  };
+  const [head, ...rest] = m.lines;
+  const logo = APP_URL ? `<td width="64" style="vertical-align:middle;padding-right:14px"><img src="${esc(APP_URL + "icons/logo.png")}" width="56" height="56" alt="FOP" style="display:block;width:56px;height:56px;background:#ffffff;border-radius:50%;padding:4px"></td>` : "";
+  const footLinks = [
+    ...(APP_URL ? [`<a href="${esc(APP_URL)}" style="color:#0b1f3a;font-weight:bold;text-decoration:underline">Open the Member Hub</a>`] : []),
+    `Questions? <a href="mailto:${CONTACT}" style="color:#0b1f3a;text-decoration:underline">${CONTACT}</a>`,
+  ].join(" &nbsp;·&nbsp; ");
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><title>${esc(m.subject)}</title></head>
+<body style="margin:0;padding:0;background:#eef1f5">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(rest[0] ?? "")}</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#eef1f5"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px">
+  <tr><td style="background:#0b1f3a;padding:18px 24px;border-radius:12px 12px 0 0">
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>${logo}
+      <td style="vertical-align:middle;${font}"><div style="color:#c9a227;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Kent County Sheriff's Office</div>
+      <div style="color:#ffffff;font-size:24px;font-weight:bold;letter-spacing:1px">FOPLC</div></td></tr></table>
+  </td></tr>
+  <tr><td style="background:#c9a227;height:4px;line-height:4px;font-size:0">&nbsp;</td></tr>
+  <tr><td style="background:#ffffff;padding:28px 28px 26px;border-radius:0 0 12px 12px;${font};color:#1f2d3d;font-size:16px;line-height:1.5">
+    <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0b1f3a">${esc(head ?? "")}</h1>
+    ${rest.map((l) => `<p style="margin:0 0 14px;white-space:pre-wrap">${esc(l)}</p>`).join("")}
+    ${btns.length ? `<div style="margin:22px 0 6px">${btns.map(btn).join("")}</div>` : ""}
+    <p style="margin:22px 0 0;padding-top:16px;border-top:1px solid #e3e8ef;font-weight:bold;color:#0b1f3a">${SIGN_OFF}</p>
+  </td></tr>
+  <tr><td style="padding:18px 16px 0;${font};font-size:13px;line-height:1.5;color:#5b6b80;text-align:center">
+    ${m.foot ? `<p style="margin:0 0 8px">${esc(m.foot)}</p>` : ""}
+    <p style="margin:0 0 8px">${footLinks}</p>
+    <p style="margin:0;font-style:italic">${CONFIDENTIAL}</p>
+  </td></tr>
+</table></td></tr></table></body></html>`;
+  const text = [...m.lines, ...btns.map((b) => b.label + ": " + b.url), SIGN_OFF, "--",
+    ...(m.foot ? [m.foot] : []), ...(APP_URL ? ["Open the Member Hub: " + APP_URL] : []), "Questions? " + CONTACT, CONFIDENTIAL].join("\n\n");
   return { html, text };
 }
 // One message per 50 people, everyone in Bcc, so no one sees anyone else's address.
