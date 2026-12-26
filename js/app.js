@@ -377,7 +377,7 @@ async function acceptInvite(panel, code) {
   } catch (err) { ok.disabled = false; ok.textContent = "Try again"; ok.onclick = () => acceptInvite(panel, code); $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
 }
 function authTabs(on) {
-  return html`<div class="tabs"><button data-t="in" class="${on === "in" ? "on" : ""}">Sign in</button><button data-t="join" class="${on === "join" ? "on" : ""}">Join with invite code</button></div>`;
+  return html`<div class="tabs"><button data-t="in" class="${on === "in" ? "on" : ""}">Sign in</button><button data-t="join" class="${on === "join" ? "on" : ""}">Join</button></div>`;
 }
 function wireTabs(panel) { $$(".tabs button", panel).forEach(b => b.onclick = () => b.dataset.t === "in" ? showSignIn(panel) : showJoin(panel)); }
 
@@ -424,14 +424,33 @@ function showReset(panel) {
     catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
+// Join: with an employee number on the County dues list (approved automatically), or with an invite code.
 function showJoin(panel, prefill = "") {
+  if (prefill) return showJoinCode(panel, prefill);
+  panel.innerHTML = rend(html`${authTabs("join")}
+    <p class="small muted" style="margin-top:8px">Members on the union's dues list can join with their County employee number. You're approved right away when it matches the last name on file.</p>
+    <form id="f"><label for="emp">Employee number</label>
+    <input id="emp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{3,8}" title="Your County employee number (digits only)" placeholder="e.g. 31234" style="letter-spacing:.06em;font-weight:700">
+    <div class="hint">It's on your paystub. This isn't your badge number.</div>
+    <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:16px">Continue</button></form>
+    <p class="center small" style="margin-top:14px">Have an invite code from the board? <a href="#" id="useCode">Enter it here</a></p>
+    <p class="center small">Not on the dues list? <a href="#" id="reqInv2">Request an invite</a></p>
+    ${DEMO ? html`<div class="note">Demo: employee number <b>12345</b> matches; any other goes to the board.</div>` : ""}`);
+  wireTabs(panel);
+  $("#useCode", panel).onclick = e => { e.preventDefault(); showJoinCode(panel); };
+  $("#reqInv2", panel).onclick = e => { e.preventDefault(); showRequest(panel); };
+  $("#f", panel).onsubmit = e => { e.preventDefault(); showJoinDetails(panel, null, { employee_id: $("#emp").value.trim() }); };
+}
+function showJoinCode(panel, prefill = "") {
   panel.innerHTML = rend(html`${authTabs("join")}
     <p class="small muted" style="margin-top:8px">The board gives each member a one-time invite code. It confirms you're a member.</p>
     <form id="f"><label for="code">Invite code</label>
     <input id="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX" value="${prefill}" required style="text-transform:uppercase;letter-spacing:.08em;font-weight:700">
     <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:16px">Continue</button></form>
+    <p class="center small" style="margin-top:14px"><a href="#" id="useEmp">Join with your employee number instead</a></p>
     ${DEMO ? html`<div class="note">Demo: use code <b>DEMO-DEMO-DEMO</b></div>` : ""}`);
   wireTabs(panel);
+  $("#useEmp", panel).onclick = e => { e.preventDefault(); showJoin(panel); };
   $("#f", panel).onsubmit = async e => {
     e.preventDefault(); const code = $("#code").value.trim().toUpperCase();
     try {
@@ -442,7 +461,8 @@ function showJoin(panel, prefill = "") {
   };
 }
 function showJoinDetails(panel, code, inv) {
-  panel.innerHTML = rend(html`<h2>Create your account</h2><div class="ok">${I.check} Invite code accepted</div>
+  const emp = !code && inv.employee_id;
+  panel.innerHTML = rend(html`<h2>Create your account</h2>${emp ? html`<div class="note">Employee number <b>${emp}</b>. Your last name must match the County's payroll records.</div>` : html`<div class="ok">${I.check} Invite code accepted</div>`}
     <form id="f">
       <fieldset class="su-group"><legend>About you</legend>
         <label for="nm">Legal name</label><input id="nm" autocomplete="name" value="${inv.full_name || ""}" ${inv.full_name ? "readonly" : ""} required placeholder="e.g. Robert Smith">
@@ -469,16 +489,32 @@ function showJoinDetails(panel, code, inv) {
       </fieldset>
       <label class="check"><input type="checkbox" id="ag" required> I am a member of ${C.shortName} and will keep union business in this app confidential.</label>
       <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:8px">Create account</button>
-    </form><p class="center small" style="margin-top:14px"><a href="#" id="bk">Use a different code</a></p>`);
-  $("#bk", panel).onclick = e => { e.preventDefault(); showJoin(panel); };
+    </form><p class="center small" style="margin-top:14px"><a href="#" id="bk">${emp ? "Use a different employee number" : "Use a different code"}</a></p>`);
+  $("#bk", panel).onclick = e => { e.preventDefault(); emp ? showJoin(panel) : showJoinCode(panel); };
   $("#f", panel).onsubmit = async e => {
     e.preventDefault();
     if ($("#p1").value !== $("#p2").value) return $("#msg").innerHTML = rend(html`<div class="err">Passwords don't match.</div>`);
     try {
       const sd = $("#sd").value;
-      const st = await busy(e.submitter, () => api.checkSeniority(code, $("#nm").value.trim(), sd));
-      if (!await confirmSeniority(st)) { $("#sd").focus(); return; }
-      const r = await busy(e.submitter, () => api.signUp({ code, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value }));
+      if (emp) {
+        // Matched on the dues list → account now. Otherwise the details go to the board as an invite request.
+        const r0 = await busy(e.submitter, () => api.employeeCheck(emp, $("#nm").value.trim()));
+        if (r0 !== "ok") {
+          const why = { no_match: "employee number and last name didn't match the dues list", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member" }[r0] || r0;
+          await busy(e.submitter, () => api.inviteRequests.request({ name: $("#nm").value.trim(), badge: $("#bd").value.trim(), email: $("#em").value, phone: $("#mph").value.trim(),
+            note: `Tried to join with employee # ${emp}: ${why}.` }));
+          panel.innerHTML = rend(html`<h2>Sent to the board</h2>
+            <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>.` : html`We couldn't match employee number <b>${emp}</b> with the last name you entered on the union's dues list.`}</p>
+            <p class="muted">We've sent your details to the board. Once they confirm you're a member, you'll get an invite by email.</p>
+            <p class="center small" style="margin-top:14px"><a href="#" id="bk2">Back to sign in</a></p>`);
+          $("#bk2", panel).onclick = ev => { ev.preventDefault(); showSignIn(panel); };
+          return;
+        }
+      } else {
+        const st = await busy(e.submitter, () => api.checkSeniority(code, $("#nm").value.trim(), sd));
+        if (!await confirmSeniority(st)) { $("#sd").focus(); return; }
+      }
+      const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value }));
       if (!r.needsConfirm) setTimeout(() => api.push.notify("new_member", null).catch(() => {}), 1500);
       if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>`);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
@@ -2086,6 +2122,7 @@ function viewProfile() {
         <div class="hint">Other members will see you as <b id="pnv">${dispName(S.me)}</b>.</div>
         <label for="ph">Mobile phone <span class="muted">(visible to board only)</span></label><input id="ph" value="${S.me.phone || ""}" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
         <label>Email</label><input value="${S.me.email || ""}" disabled><div class="hint">To change your email or badge number, contact an administrator.</div>
+        <label>County employee number</label><input value="${S.me.dues_employee_id || "Not linked yet"}" disabled><div class="hint">From the union's dues list. Contact an administrator if it's wrong.</div>
         <button class="btn btn-primary btn-block" style="margin-top:14px">Save</button></form>
       ${isBoard() ? html`<form class="card" id="lf"><h2>My Board directory listing</h2><p class="small muted">Members see this in the Board directory.</p><div id="lfx" class="small muted">Loading…</div></form>` : ""}
       <form class="card" id="sf"><h2>Seniority date</h2><p class="small muted">${SEN_HINT} It shows on your member card.</p>
@@ -3868,7 +3905,7 @@ async function viewAdminMembers() {
           <div id="tw"><label for="t">Title</label><select id="t"></select></div>
           <div class="hint" id="th"></div>
           <label class="check"><input type="checkbox" id="a" ${m.active ? "checked" : ""}> Active member (can sign in and vote)</label>
-          ${duesOf(m) ? html`<div class="small" style="margin:10px 0 4px"><b>Dues:</b> ${DUES[duesOf(m).status] || duesOf(m).status}${duesOf(m).unit ? " · " + duesOf(m).unit : ""}</div>
+          ${duesOf(m) ? html`<div class="small" style="margin:10px 0 4px"><b>Dues:</b> ${DUES[duesOf(m).status] || duesOf(m).status}${duesOf(m).unit ? " · " + duesOf(m).unit : ""}${m.dues_employee_id ? " · Employee #" + m.dues_employee_id : ""}</div>
             ${["not_found", "verified"].includes(duesOf(m).status) ? html`<label class="check"><input type="checkbox" id="dov" ${duesOf(m).override ? "checked" : ""}> Verified member in good standing</label>
             <div class="hint">Use when they're a member but don't show on the County dues list, for example a different spelling. Lets them vote and be nominated. Saved right away and recorded in the audit log.</div>` : ""}` : ""}
           <div class="hint">Unchecking this blocks access right away and signs them out of every device, for example if someone leaves the unit. Their past votes still count. You can turn them back on later.</div>

@@ -282,8 +282,39 @@ create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   v_code text := upper(trim(coalesce(new.raw_user_meta_data->>'invite_code', '')));
+  v_emp  text := nullif(trim(coalesce(new.raw_user_meta_data->>'employee_id', '')), '');
+  v_name text := left(trim(coalesce(new.raw_user_meta_data->>'full_name', '')), 120);
   inv public.invite_codes%rowtype;
 begin
+  -- Joining with an employee number (section 37): no invite code, approved when it matches the dues list.
+  if v_code = '' and v_emp is not null then
+    if public.employee_join_status(v_emp, v_name) <> 'ok' then
+      raise exception 'EMPLOYEE_NO_MATCH: That employee number and last name don''t match the union''s dues list.';
+    end if;
+    if length(regexp_replace(coalesce(new.raw_user_meta_data->>'phone', ''), '\D', '', 'g')) < 10 then
+      raise exception 'PHONE_REQUIRED: Please enter your mobile phone number.';
+    end if;
+    if coalesce(trim(new.email), '') = '' then raise exception 'EMAIL_REQUIRED: Please enter your email address.'; end if;
+    insert into public.profiles(id, full_name, badge_number, email, role, preferred_name, phone, dues_employee_id)
+    values (new.id, v_name, nullif(trim(new.raw_user_meta_data->>'badge_number'), ''), new.email, 'member',
+            left(nullif(trim(new.raw_user_meta_data->>'preferred_name'), ''), 60), left(trim(new.raw_user_meta_data->>'phone'), 30), v_emp);
+    begin
+      if nullif(new.raw_user_meta_data->>'seniority_date', '') is not null then
+        perform public.store_seniority(new.id, (new.raw_user_meta_data->>'seniority_date')::date);
+      end if;
+    exception when others then null;
+    end;
+    -- Their contact-list row, so the roster shows them as joined.
+    update public.member_roster set email = coalesce(email, new.email), phone = coalesce(phone, left(trim(new.raw_user_meta_data->>'phone'), 30))
+     where employee_id = v_emp;
+    insert into public.audit_log(actor_id, action, details)
+    values (new.id, 'member.joined', jsonb_build_object('via', 'employee number', 'role', 'member'));
+    begin
+      insert into public.security_events(user_id, kind, detail) values (new.id, 'account_created', jsonb_build_object('role', 'member', 'via', 'employee number'));
+    exception when undefined_table then null; end;
+    return new;
+  end if;
+
   select * into inv from public.invite_codes
    where code = v_code and used_by is null and not revoked
      and (expires_at is null or expires_at > now())
@@ -4056,3 +4087,66 @@ language sql stable security definer set search_path = public as $$
      order by c.nf || '|' || array_to_string(c.nl, ''), c.src)
   select coalesce((select jsonb_agg(display order by display) from (select display from hit order by display limit 8) h), '[]'::jsonb)
 $$;
+
+
+-- =====================================================================
+-- 37. JOIN WITH YOUR EMPLOYEE NUMBER
+-- Anyone on the County dues list can join without an invite code: their
+-- employee number must be on the list and the last name they type must match
+-- it. One account per employee number. Quit or Retired (section 36) can't.
+-- Anything that doesn't match goes to the board as an invite request.
+-- Invite codes still work for everyone else (board members, Keep, others).
+-- =====================================================================
+create unique index if not exists profiles_dues_employee_id on public.profiles(dues_employee_id) where dues_employee_id is not null;
+
+-- Limits tries from one place, so numbers can't be guessed.
+create table if not exists public.employee_join_attempts (
+  ip text not null,
+  at timestamptz not null default now()
+);
+create index if not exists employee_join_attempts_at on public.employee_join_attempts(ip, at);
+alter table public.employee_join_attempts enable row level security;
+
+-- Does this name end with the last name on the dues list? ("Samuel J. Vander Bent" ends with "VanderBent"; Jr, Sr, II… ignored)
+create or replace function public.last_name_matches(p_full text, p_last text) returns boolean
+language sql immutable as $$
+  select public.norm_name(p_last) <> '' and
+         public.norm_name(regexp_replace(trim(coalesce(p_full, '')), '[\s,]+(jr|sr|ii|iii|iv)\.?$', '', 'i')) like '%' || public.norm_name(p_last)
+$$;
+
+-- 'ok', 'no_match', 'in_use' or 'not_eligible'. Internal: the sign-up check and the trigger share it.
+create or replace function public.employee_join_status(p_emp text, p_full text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare d public.dues_list%rowtype;
+begin
+  select * into d from public.dues_list where employee_id = trim(coalesce(p_emp, ''));
+  if not found or not public.last_name_matches(p_full, d.last_name) then return 'no_match'; end if;
+  if exists (select 1 from public.profiles where dues_employee_id = d.employee_id) then return 'in_use'; end if;
+  if coalesce(public.dues_exception_for(d.first_name || ' ' || d.last_name), '') in ('quit', 'retired')
+     or coalesce(public.dues_exception_for(p_full), '') in ('quit', 'retired') then return 'not_eligible'; end if;
+  return 'ok';
+end $$;
+revoke all on function public.employee_join_status(text, text) from public, anon, authenticated;
+
+-- Called by the sign-up page before it creates the account. Says only ok / no_match / in_use / not_eligible.
+create or replace function public.employee_join_check(p_emp text, p_full text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_ip text := coalesce(public.request_ip(), 'unknown');
+begin
+  if (select count(*) from public.employee_join_attempts where ip = v_ip and at > now() - interval '1 hour') >= 10 then
+    raise exception 'Too many tries. Please wait an hour, or ask the board for an invite code.';
+  end if;
+  insert into public.employee_join_attempts(ip) values (v_ip);
+  delete from public.employee_join_attempts where at < now() - interval '1 day';
+  return public.employee_join_status(p_emp, p_full);
+end $$;
+revoke all on function public.employee_join_check(text, text) from public;
+grant execute on function public.employee_join_check(text, text) to anon, authenticated;
+
+-- Members (and admins) see the employee number on their account.
+create or replace function public.my_employee_id() returns text
+language sql stable security definer set search_path = public as $$
+  select dues_employee_id from public.profiles where id = auth.uid()
+$$;
+revoke all on function public.my_employee_id() from public, anon;
+grant execute on function public.my_employee_id() to authenticated;

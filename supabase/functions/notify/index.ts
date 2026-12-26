@@ -210,7 +210,7 @@ Deno.serve(async (req) => {
       let by = "";
       if (inv?.created_by) { const { data: p } = await db.from("profiles").select("full_name").eq("id", inv.created_by).maybeSingle(); by = p?.full_name ?? ""; }
       audience = "admins";
-      msg = { title: "👋 New member joined", body: `${me.full_name}${me.badge_number ? " (#" + me.badge_number + ")" : ""}${inv && inv.role !== "member" ? " as " + inv.role : ""}${by ? " · invited by " + by : ""}`, url: "#/admin/members", tag: "join-" + me.id };
+      msg = { title: "👋 New member joined", body: `${me.full_name}${me.badge_number ? " (#" + me.badge_number + ")" : ""}${inv && inv.role !== "member" ? " as " + inv.role : ""}${by ? " · invited by " + by : !inv ? " · joined with their employee number" : ""}`, url: "#/admin/members", tag: "join-" + me.id };
     } else if (type === "announcement") {
       if (!isBoard) return json({ error: "Not allowed" }, 403);
       const { data: a } = await db.from("announcements").select("title, body").eq("id", id).single();

@@ -12,6 +12,7 @@ function friendly(msg) {
   if (/PHONE_REQUIRED/i.test(msg)) return "Please enter your mobile phone number.";
   if (/EMAIL_REQUIRED/i.test(msg)) return "Please enter your email address.";
   if (/INVALID_INVITE/i.test(msg)) return "That invite code isn't valid or has already been used.";
+  if (/EMPLOYEE_NO_MATCH/i.test(msg)) return "That employee number and last name don't match the union's dues list.";
   if (/Database error saving new user/i.test(msg)) return "We couldn't create your account. Check that your mobile phone and email are filled in and that your invite code hasn't been used.";
   if (/Invalid login credentials/i.test(msg)) return "Email or password is incorrect.";
   if (/User already registered/i.test(msg)) return "An account with this email already exists. Try signing in or resetting your password.";
@@ -60,10 +61,11 @@ export const api = {
   async checkInvite(code) { return check(await sb.rpc("check_invite", { p_code: code })); },
   async checkSeniority(code, name, date) { return check(await sb.rpc("check_seniority", { p_code: code, p_name: name, p_date: date })); },
   async mySeniority(date, save) { return check(await sb.rpc("my_seniority", { p_date: date, p_save: !!save })); },
-  async signUp({ code, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date }) {
+  async employeeCheck(emp, name) { return check(await sb.rpc("employee_join_check", { p_emp: emp, p_full: name })); },
+  async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date }) {
     const data = check(await sb.auth.signUp({
       email: email.trim(), password,
-      options: { data: { invite_code: code.trim().toUpperCase(), full_name, preferred_name, phone, badge_number, seniority_date, birth_date },
+      options: { data: { invite_code: (code || "").trim().toUpperCase(), employee_id: employee_id || null, full_name, preferred_name, phone, badge_number, seniority_date, birth_date },
                  emailRedirectTo: location.origin + location.pathname }
     }));
     return { needsConfirm: !data.session };
