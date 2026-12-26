@@ -1442,7 +1442,30 @@ drop trigger if exists reps_logged on public.reps;
 create trigger reps_logged after insert or update or delete on public.reps for each row execute function public.log_list_change();
 
 -- Anyone (not signed in) can ask for an invite. Limited to stop spam.
-create or replace function public.request_invite(p_name text, p_badge text, p_email text, p_phone text default null, p_note text default null)
+-- Whose QR code brought them in. Each member gets a short random tag that rides along in their QR code and link.
+-- The tag says nothing about the person and grants no access.
+create table if not exists public.referral_codes (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  code    text not null unique
+);
+alter table public.referral_codes enable row level security;  -- no policies: only the functions below use it
+alter table public.invite_requests add column if not exists referred_by uuid references public.profiles(id) on delete set null;
+
+create or replace function public.my_referral_code() returns text
+language plpgsql security definer set search_path = public as $$
+declare v text;
+begin
+  if not public.is_member() then raise exception 'Please sign in first.'; end if;
+  insert into public.referral_codes(user_id, code)
+  values (auth.uid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8))) on conflict (user_id) do nothing;
+  select code into v from public.referral_codes where user_id = auth.uid();
+  return v;
+end $$;
+revoke all on function public.my_referral_code() from public, anon;
+grant execute on function public.my_referral_code() to authenticated;
+
+drop function if exists public.request_invite(text, text, text, text, text);
+create or replace function public.request_invite(p_name text, p_badge text, p_email text, p_phone text default null, p_note text default null, p_ref text default null)
 returns void language plpgsql security definer set search_path = public as $$
 declare v_ip text := public.request_ip();
 begin
@@ -1459,11 +1482,42 @@ begin
      or (select count(*) from public.invite_requests where status = 'pending') >= 400 then
     raise exception 'Too many requests right now. Please try again later or contact a board member.';
   end if;
-  insert into public.invite_requests(full_name, badge_number, email, phone, note, ip)
-  values (p_name, nullif(left(trim(p_badge), 30), ''), p_email, nullif(left(trim(p_phone), 30), ''), nullif(left(trim(p_note), 500), ''), v_ip);
+  insert into public.invite_requests(full_name, badge_number, email, phone, note, ip, referred_by)
+  values (p_name, nullif(left(trim(p_badge), 30), ''), p_email, nullif(left(trim(p_phone), 30), ''), nullif(left(trim(p_note), 500), ''), v_ip,
+          (select rc.user_id from public.referral_codes rc join public.profiles p on p.id = rc.user_id and p.active where rc.code = upper(trim(p_ref))));
 end $$;
-revoke execute on function public.request_invite(text, text, text, text, text) from public;
-grant execute on function public.request_invite(text, text, text, text, text) to anon, authenticated;
+revoke execute on function public.request_invite(text, text, text, text, text, text) from public;
+grant execute on function public.request_invite(text, text, text, text, text, text) to anon, authenticated;
+
+-- Administrators: how many people each member brought in. "Joined" = approved AND created their account.
+-- The row with no user_id is the poster and any untagged link. personal = joined from an invite that person made by hand.
+create or replace function public.referral_stats()
+returns table(user_id uuid, name text, requests bigint, waiting bigint, joined bigint, personal bigint, joined_names text[])
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  return query
+  with req as (
+    select r.referred_by uid, count(*) n, count(*) filter (where r.status = 'pending') w, count(j.id) j,
+           array_agg(j.full_name order by j.created_at desc) filter (where j.id is not null) names
+      from public.invite_requests r
+      left join public.invite_codes ic on ic.code = r.invite_code
+      left join public.profiles j on j.id = ic.used_by
+     group by r.referred_by),
+  per as (
+    select ic.created_by uid, count(*) n, array_agg(j.full_name order by j.created_at desc) names
+      from public.invite_codes ic join public.profiles j on j.id = ic.used_by
+     where ic.created_by is not null and ic.created_by <> j.id
+       and not exists (select 1 from public.invite_requests r where r.invite_code = ic.code)
+     group by ic.created_by)
+  select coalesce(req.uid, per.uid), p.full_name, coalesce(req.n, 0), coalesce(req.w, 0), coalesce(req.j, 0), coalesce(per.n, 0),
+         coalesce(req.names, '{}') || coalesce(per.names, '{}')
+    from req full join per on per.uid = req.uid
+    left join public.profiles p on p.id = coalesce(req.uid, per.uid)
+   order by coalesce(req.j, 0) + coalesce(per.n, 0) desc, coalesce(req.n, 0) desc, p.full_name;
+end $$;
+revoke all on function public.referral_stats() from public, anon;
+grant execute on function public.referral_stats() to authenticated;
 
 -- Board: approve (creates a one-time member invite code) or decline.
 create or replace function public.handle_invite_request(p_id uuid, p_approve boolean) returns text

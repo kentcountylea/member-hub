@@ -30,6 +30,7 @@ const I = {
   check: raw(`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`),
   back: raw(`<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`),
   chev: raw(`<svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6"/></svg>`),
+  qr: raw(`<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h3M20 20v1"/></svg>`),
   card: raw(`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2.5"/><path d="M13 10h6M13 14h4"/></svg>`),
   doc: raw(`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>`),
   people: raw(`<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>`),
@@ -174,6 +175,9 @@ async function boot() {
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
   // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
   if (new URLSearchParams(location.search).has("request")) S.wantRequest = true;
+  // Whose QR code or link it was, so the member who shared it gets credit.
+  const by = (new URLSearchParams(location.search).get("by") || "").toUpperCase();
+  try { if (S.wantRequest) sessionStorage.setItem("refBy", /^[A-Z0-9]{4,12}$/.test(by) ? by : ""); S.refBy = sessionStorage.getItem("refBy") || null; } catch { S.refBy = by || null; }
   S.session = await api.init(async (event, session) => {
     if (event === "PASSWORD_RECOVERY") { S.recovery = true; }
     const was = !!S.session; S.session = session;
@@ -272,8 +276,8 @@ const ROUTES = [
   [/^#\/board$/, () => viewThreads()], [/^#\/board\/(.+)$/, m => viewThread(m[1])],
   [/^#\/community$/, () => viewCommunity()], [/^#\/community\/(.+)$/, m => viewPost(m[1])],
   [/^#\/more$/, () => viewMore()], [/^#\/card$/, () => viewCard()], [/^#\/docs$/, () => viewDocs()], [/^#\/directory$/, () => viewDirectory()],
-  [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/share$/, () => viewShare()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
-  [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
+  [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/share$/, () => viewShare()], [/^#\/qr$/, () => viewQrFull()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
+  [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/referrals$/, () => viewReferrals()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
   [/^#\/admin\/moderation$/, () => viewModeration()], [/^#\/admin\/audit$/, () => viewAudit()], [/^#\/admin\/push$/, () => viewPushSetup()],
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
   [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
@@ -438,7 +442,8 @@ function showJoinDetails(panel, code, inv) {
           <div><label for="dob">Date of birth</label><input id="dob" type="date" required max="${dobMax()}" min="1920-01-01"></div>
           <div><label for="sd">Seniority date</label><input id="sd" type="date" required max="${new Date().toISOString().slice(0, 10)}"></div>
         </div>
-        <div class="hint">Date of birth is private: only you and the union's administrators see it. ${SEN_HINT}</div>
+        <div class="note why-dob"><b>Why do we ask for your birthday?</b> ${DOB_HINT}</div>
+        <div class="hint">${SEN_HINT}</div>
         <label for="bd">Badge / employee # <span class="muted">(optional)</span></label><input id="bd" value="${inv.badge_number || ""}" ${inv.badge_number ? "readonly" : ""}>
       </fieldset>
       <fieldset class="su-group"><legend>Contact</legend>
@@ -471,7 +476,7 @@ function showJoinDetails(panel, code, inv) {
 }
 // Date of birth: private (only the member and administrators see it). Used for the
 // birthday message and the age-50 retirement rule.
-const DOB_HINT = "Private: only you and the union's administrators can see it. Used for your birthday message from the union and your retirement countdown.";
+const DOB_HINT = "We use your birthday, along with your seniority date, to verify you're a member. It's also used for your retirement countdown and a birthday message from the union. Only you and the union's administrators can see the date.";
 const dobMax = () => { const d = new Date(); d.setFullYear(d.getFullYear() - 16); return d.toISOString().slice(0, 10); };
 function renderNeedDob() {
   app.innerHTML = rend(html`${demoBar()}<div class="auth"><div class="brand">${I.logo}<h1>${C.appName}</h1></div>
@@ -663,6 +668,7 @@ async function viewHome() {
         ${tileBtn("#/reps", I.reps, "Peer Support")}
         ${tileBtn("#/votes", I.vote, "Votes", S.counts.votes || waiting.length)}
         ${tileBtn("#/guides", I.life, "What do I do now?")}
+        ${tileBtn("#/qr", I.qr, "Invite QR code")}
       </div>
       ${nextEvent ? html`<a class="card tap row" href="#/events" style="gap:12px"><div class="datebox"><b>${new Date(nextEvent.starts_at).getDate()}</b><span>${new Date(nextEvent.starts_at).toLocaleDateString(undefined, { month: "short" })}</span></div>
         <div class="grow"><div class="small muted">NEXT EVENT</div><b>${nextEvent.title}</b><div class="small muted">${eventWhen(nextEvent)}${nextEvent.location ? " · " + nextEvent.location : ""}</div></div>${I.chev}</a>` : ""}
@@ -2642,7 +2648,7 @@ function showRequest(panel) {
   $("#rf", panel).onsubmit = async e => {
     e.preventDefault();
     try {
-      await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value }));
+      await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value, ref: S.refBy }));
       api.push.notify("invite_request");
       panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. If you don't hear back in a few days, contact a board member.</p>
         <button class="btn btn-ghost btn-block" id="backIn">Back to sign in</button></div>`);
@@ -2673,6 +2679,7 @@ async function viewInviteRequests() {
     body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Check they're a KCSO FOPLC member before approving. Approving creates a one-time member code for you to text or email.</p>
       ${pend.length ? pend.map(r => html`<div class="card"><b>${r.full_name}</b>${r.badge_number ? html` <span class="muted">#${r.badge_number}</span>` : ""}
         <div class="small muted">${r.email}${r.phone ? " · " + r.phone : ""} · ${ago(r.created_at)}</div>${r.note ? html`<div class="small" style="margin-top:4px">${r.note}</div>` : ""}
+        <div class="small muted" style="margin-top:4px">${r.referred_by ? html`Came from <b>${nameOf(r.referred_by)}</b>'s QR code or link` : "Came from the poster or sign-in page"}</div>
         <div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-danger" data-no="${r.id}">Decline</button><button class="btn btn-sm btn-primary" data-ok="${r.id}">${I.check} Approve & send code</button></div></div>`)
         : html`<div class="empty">${I.check} No requests waiting.</div>`}
       ${done.length ? html`<div class="section-title"><h2>Handled</h2></div><div class="card"><table class="simple">${done.map(r => html`<tr><td>${r.full_name}<div class="small muted">${r.email}</div></td><td class="small">${r.status === "approved" ? "Approved" : "Declined"}<div class="muted">${r.handled_at ? ago(r.handled_at) : ""}</div></td></tr>`)}</table></div>` : ""}`,
@@ -3355,6 +3362,7 @@ async function viewAdmin() {
     body: html`<div class="card list">
         ${tile("#/admin/moderation", I.community, "Approve posts", pending.length ? `${pending.length} waiting for review` : "Nothing waiting")}
         ${tile("#/admin/invites", I.key, "Invite a member", `${invites.filter(i => !i.used_by && !i.revoked).length} unused · ${invites.filter(i => i.used_by).length} used`)}
+        ${tile("#/admin/referrals", I.qr, "Who's bringing in members", "Sign-ups from each person's QR code")}
         ${tile("#/admin/roster", I.people, "Not joined yet", "Union members who haven't joined the app")}
         ${tile("#/admin/members", I.people, "Members & roles", `${members.filter(m => m.active).length} active members`)}
         ${tile("#/votes/new", I.vote, "Create a vote", "Motions, bylaw changes, surveys")}
@@ -3780,10 +3788,47 @@ function drawInviteQr(i, email, phone) {
     });
 }
 // One QR code for everyone. It carries no invite code: it only opens the request form, and the board approves each person.
-const requestLink = () => appUrl() + "?request=1";
+// Each member's copy carries their own short tag, so the app can count who they brought in.
+const requestLink = () => appUrl() + "?request=1" + (S.myRef ? "&by=" + S.myRef : "");
+async function loadMyRef() {
+  const key = "myRef:" + S.me.id; S.myRef = localStorage.getItem(key);
+  if (!S.myRef) try { S.myRef = await api.inviteRequests.myRef(); localStorage.setItem(key, S.myRef); } catch { S.myRef = null; }  // no signal: the plain code still works
+}
 const shareMessage = () => `Join me on the ${C.appName}: union news, votes and a direct line to the board.\n\nRequest your invite here. A board member approves each request:\n${requestLink()}`;
+// Administrators: how many new members each person's QR code brought in.
+async function viewReferrals() {
+  if (!isAdmin()) return { title: "Who's bringing in members", back: true, body: html`<div class="err">Administrators only.</div>` };
+  const list = await api.inviteRequests.stats(), total = r => Number(r.joined) + Number(r.personal);
+  const row = (r, rank) => html`<details class="card ref-row"><summary><span class="ref-rank">${rank}</span><span class="grow"><b>${r.user_id ? r.name || nameOf(r.user_id) : "Poster or sign-in page"}</b>
+      <span class="small muted" style="display:block">${r.requests} request${Number(r.requests) === 1 ? "" : "s"}${Number(r.waiting) ? ` · ${r.waiting} waiting for approval` : ""}${Number(r.personal) ? ` · ${r.personal} by personal invite` : ""}</span></span>
+      <span class="ref-n"><b>${total(r)}</b><span>joined</span></span></summary>
+      <div class="small" style="margin-top:10px">${r.joined_names?.length ? html`<b>Joined:</b> ${r.joined_names.join(", ")}` : "No one has finished joining yet."}</div></details>`;
+  const people = list.filter(r => r.user_id), poster = list.filter(r => !r.user_id);
+  return {
+    title: "Who's bringing in members", back: true,
+    body: html`<p class="small muted">Someone counts as <b>joined</b> once the board approves them and they create their account. Tap a name to see who they brought in. Only administrators see this.</p>
+      ${people.length ? people.map((r, i) => row(r, i + 1)) : html`<div class="empty">No one has joined from a member's QR code yet.</div>`}
+      ${poster.length ? html`<div class="section-title"><h2>Not tied to a person</h2></div>${poster.map(r => row(r, "—"))}` : ""}`
+  };
+}
+// The shared QR code, filling the whole screen, for a coworker to scan off this phone.
+async function viewQrFull() {
+  let ok = true; await loadMyRef(); try { await loadQr(); } catch { ok = false; }
+  return {
+    title: "Invite QR code", back: true,
+    body: html`<div class="qr-full" role="dialog" aria-label="Invite QR code">
+      <h1>Join the ${C.appName}</h1>
+      ${ok ? html`<div class="qr-full-code">${raw(qrSvg(requestLink()))}</div>` : html`<div class="err">Couldn't load the QR code. Check your connection and try again.</div>`}
+      <p><b>Point your phone camera here and tap the link.</b><br>Fill in the short form. A board member approves each request.</p>
+      <div class="qr-full-btns"><a class="btn btn-ghost" href="#/share">Send link instead</a><a class="btn btn-primary" href="#/home">Done</a></div></div>`,
+    mount() {
+      // Keep the screen from dimming while they scan. Let go as soon as this page closes.
+      navigator.wakeLock?.request("screen").then(l => { if (location.hash !== "#/qr") l.release(); else addEventListener("hashchange", () => l.release(), { once: true }); }).catch(() => {});
+    }
+  };
+}
 async function viewShare() {
-  let ok = true; try { await loadQr(); } catch { ok = false; }
+  let ok = true; await loadMyRef(); try { await loadQr(); } catch { ok = false; }
   return {
     title: "Invite a coworker", back: true,
     body: html`<div class="card center"><h2 style="margin-top:0">Scan to request an invite</h2>
@@ -3791,7 +3836,7 @@ async function viewShare() {
         <p class="small muted" style="margin:12px 0 0">Have them point their phone camera at this. They fill in a short form, and a board member approves them before they can get in.</p></div>
       <button class="btn btn-primary btn-block" id="shLink">${navigator.share ? "Share the link" : "Copy the link"}</button>
       <a class="btn btn-ghost btn-block" style="margin-top:8px" href="flyer/join-poster.pdf" target="_blank" rel="noopener">${I.download} Open the printable poster</a>
-      <p class="small muted center" style="margin-top:12px">Share it with KCSO FOPLC members only. The code never expires and can be used by any number of people.</p>`,
+      <p class="small muted center" style="margin-top:12px">Share it with KCSO FOPLC members only. This is your own code: administrators can see how many people you brought in. It never expires and any number of people can use it. The poster isn't tied to anyone.</p>`,
     mount(root) {
       $("#shLink", root).onclick = async () => {
         if (navigator.share) { try { await navigator.share({ text: shareMessage() }); return; } catch (e) { if (e.name === "AbortError") return; } }

@@ -159,6 +159,7 @@ const me = () => db.profiles.find(p => p.id === db.me);
 const isAdmin = () => me()?.role === "admin";
 const isBoard = () => ["board", "admin"].includes(me()?.role);
 const execT = t => ["president", "vice president", "secretary", "treasurer", "secretary treasurer"].includes((t || "").replace(/[^A-Za-z]+/g, " ").trim().toLowerCase());
+const demoRef = id => "D" + String(id).replace(/[^a-z0-9]/gi, "").toUpperCase().slice(-7);
 const isExec = () => isBoard() && execT(me()?.title);
 const seeCase = c => !c.exec_only || isExec() || c.rep_id === db.me || c.created_by === db.me || (db.iaReq || []).some(r => r.case_id === c.id && r.user_id === db.me);
 const need = (ok, msg) => { if (!ok) throw new Error(msg); };
@@ -615,7 +616,15 @@ export const api = {
   reps: { ...demoList("reps", (a, b) => (b.on_call - a.on_call) || a.sort_order - b.sort_order || a.name.localeCompare(b.name)),
     async photoUrls() { return {}; }, async uploadPhoto() { return null; }, async removePhoto() {} },
   inviteRequests: {
-    async request(f) { (db.inviteReqs ||= []).unshift({ id: uuid(), full_name: f.name, badge_number: f.badge, email: f.email, phone: f.phone, note: f.note, status: "pending", created_at: now() }); save(); await wait(); },
+    async request(f) { (db.inviteReqs ||= []).unshift({ id: uuid(), full_name: f.name, badge_number: f.badge, email: f.email, phone: f.phone, note: f.note, referred_by: db.profiles.find(p => demoRef(p.id) === f.ref)?.id || null, status: "pending", created_at: now() }); save(); await wait(); },
+    async myRef() { return demoRef(db.me); },
+    async stats() {
+      need(isAdmin(), "Administrators only."); const by = new Map();
+      (db.inviteReqs || []).forEach(r => { const k = r.referred_by || null, x = by.get(k) || { user_id: k, name: db.profiles.find(p => p.id === k)?.full_name || null, requests: 0, waiting: 0, joined: 0, personal: 0, joined_names: [] };
+        x.requests++; if (r.status === "pending") x.waiting++; by.set(k, x); });
+      const sam = db.profiles.find(p => p.role === "member"); if (sam && !by.has(sam.id)) by.set(sam.id, { user_id: sam.id, name: sam.full_name, requests: 6, waiting: 1, joined: 5, personal: 0, joined_names: ["Example One", "Example Two", "Example Three", "Example Four", "Example Five"] });
+      return wait([...by.values()].sort((a, b) => b.joined - a.joined || b.requests - a.requests));
+    },
     async list() { need(isBoard(), "Board members only."); db.inviteReqs ||= [{ id: "rq1", full_name: "Jamie Ortiz", badge_number: "2290", email: "jamie@example.org", note: "Hired in October, road patrol.", status: "pending", created_at: hrs(-6) }]; return wait(db.inviteReqs); },
     async handle(id, approve) {
       need(isBoard(), "Board members only."); const r = db.inviteReqs.find(x => x.id === id); need(r.status === "pending", "This request was already handled.");

@@ -370,7 +370,9 @@ export const api = {
     async removePhoto(path) { if (path) await sb.storage.from("people").remove([path]); }
   },
   inviteRequests: {
-    async request(f) { check(await sb.rpc("request_invite", { p_name: f.name, p_badge: f.badge || "", p_email: f.email, p_phone: f.phone || null, p_note: f.note || null })); },
+    async request(f) { check(await sb.rpc("request_invite", { p_name: f.name, p_badge: f.badge || "", p_email: f.email, p_phone: f.phone || null, p_note: f.note || null, ...(f.ref ? { p_ref: f.ref } : {}) })); },
+    async myRef() { return check(await sb.rpc("my_referral_code")); },
+    async stats() { return check(await sb.rpc("referral_stats")); },
     async list() { return check(await sb.from("invite_requests").select("*").order("created_at", { ascending: false }).limit(200)); },
     async handle(id, approve) { return check(await sb.rpc("handle_invite_request", { p_id: id, p_approve: approve })); }
   },
