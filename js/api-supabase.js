@@ -61,7 +61,7 @@ export const api = {
   async checkInvite(code) { return check(await sb.rpc("check_invite", { p_code: code })); },
   async checkSeniority(code, name, date) { return check(await sb.rpc("check_seniority", { p_code: code, p_name: name, p_date: date })); },
   async mySeniority(date, save) { return check(await sb.rpc("my_seniority", { p_date: date, p_save: !!save })); },
-  async employeeCheck(emp, name) { return check(await sb.rpc("employee_join_check", { p_emp: emp, p_full: name })); },
+  async employeeCheck(emp, name, email) { return check(await sb.rpc("employee_join_check2", { p_emp: emp, p_full: name, p_email: email || "" })); },
   async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date }) {
     const data = check(await sb.auth.signUp({
       email: email.trim(), password,

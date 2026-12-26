@@ -498,7 +498,14 @@ function showJoinDetails(panel, code, inv) {
       const sd = $("#sd").value;
       if (emp) {
         // Matched on the dues list → account now. Otherwise the details go to the board as an invite request.
-        const r0 = await busy(e.submitter, () => api.employeeCheck(emp, $("#nm").value.trim()));
+        const chk = await busy(e.submitter, () => api.employeeCheck(emp, $("#nm").value.trim(), $("#em").value.trim()));
+        const r0 = chk.status;
+        // Matched, but the contact list has another email: ask which one they want to use.
+        if (r0 === "ok" && chk.email_on_file && !chk.email_matches) {
+          const pick = await chooseJoinEmail($("#em").value.trim(), chk.email_on_file, typed => api.employeeCheck(emp, $("#nm").value.trim(), typed));
+          if (!pick) return;
+          $("#em").value = pick;
+        }
         if (r0 !== "ok") {
           const why = { no_match: "employee number and last name didn't match the dues list", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member" }[r0] || r0;
           await busy(e.submitter, () => api.inviteRequests.request({ name: $("#nm").value.trim(), badge: $("#bd").value.trim(), email: $("#em").value, phone: $("#mph").value.trim(),
@@ -519,6 +526,35 @@ function showJoinDetails(panel, code, inv) {
       if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>`);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
+}
+// Joining with an employee number: the contact list has a different email. The one on file is shown hidden;
+// to use it the person types it in full. Resolves to the chosen email, or null if they cancel.
+function chooseJoinEmail(typed, onFile, recheck) {
+  return new Promise(resolve => {
+    let done = false; const finish = v => { if (!done) { done = true; resolve(v); } };
+    modal(html`<h2>Which email do you want to use?</h2>
+      <p class="small">The union's contact list has a different email for you: <b>${onFile}</b>.</p>
+      <label class="option" style="margin-top:8px"><input type="radio" name="ep" value="new" checked> Use <b>${typed}</b> (what I just entered)</label>
+      <label class="option"><input type="radio" name="ep" value="file"> Use the email on file (${onFile})</label>
+      <div id="epf" hidden><label for="epv">Type the email on file</label><input id="epv" type="email" autocomplete="email" placeholder="${onFile}"><div class="hint">For your privacy we only show part of it.</div></div>
+      <div id="epm"></div>
+      <div class="hint">You'll sign in with this email, and union emails go to it.</div>
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button type="button" class="btn btn-primary" id="epok">Use this email</button></div>`, (m, close) => {
+      const which = () => m.querySelector("input[name=ep]:checked").value;
+      $$("input[name=ep]", m).forEach(r => r.onchange = () => { $("#epf", m).hidden = which() !== "file"; if (which() === "file") $("#epv", m).focus(); });
+      $("#epok", m).onclick = async ev => {
+        if (which() === "new") { finish(typed); return close(); }
+        const v = $("#epv", m).value.trim();
+        try {
+          const r = await busy(ev.currentTarget, () => recheck(v));
+          if (r.status === "ok" && r.email_matches) { finish(v); close(); }
+          else $("#epm", m).innerHTML = rend(html`<div class="err">That isn't the email on file. Check it, or use the one you entered.</div>`);
+        } catch (err) { $("#epm", m).innerHTML = rend(html`<div class="err">${err.message}</div>`); }
+      };
+      const obs = new MutationObserver(() => { if (!m.isConnected) { obs.disconnect(); finish(null); } });
+      obs.observe(document.body, { childList: true });
+    });
+  });
 }
 // Date of birth: private (only the member and administrators see it). Used for the
 // birthday message and the age-50 retirement rule.

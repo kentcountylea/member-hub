@@ -304,9 +304,11 @@ begin
       end if;
     exception when others then null;
     end;
-    -- Their contact-list row, so the roster shows them as joined.
-    update public.member_roster set email = coalesce(email, new.email), phone = coalesce(phone, left(trim(new.raw_user_meta_data->>'phone'), 30))
-     where employee_id = v_emp;
+    -- Their contact-list row: the email they chose to join with becomes the one on file, so the roster shows them as joined.
+    update public.member_roster r set
+           email = case when not exists (select 1 from public.member_roster o where o.id <> r.id and lower(o.email) = lower(new.email)) then new.email else r.email end,
+           phone = coalesce(r.phone, left(trim(new.raw_user_meta_data->>'phone'), 30))
+     where r.employee_id = v_emp;
     insert into public.audit_log(actor_id, action, details)
     values (new.id, 'member.joined', jsonb_build_object('via', 'employee number', 'role', 'member'));
     begin
@@ -4150,3 +4152,30 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.my_employee_id() from public, anon;
 grant execute on function public.my_employee_id() to authenticated;
+
+
+-- =====================================================================
+-- 38. EMAIL ON FILE WHEN JOINING WITH AN EMPLOYEE NUMBER
+-- If the contact list has a different email for that employee number, the
+-- sign-up page asks which one they prefer. It only ever shows the email on
+-- file partly hidden (j•••@gmail.com); to use it they type it in full.
+-- =====================================================================
+create or replace function public.mask_email(e text) returns text
+language sql immutable as $$
+  select case when position('@' in coalesce(e, '')) > 1 then left(e, 1) || '•••@' || split_part(e, '@', 2) end
+$$;
+
+-- {status, email_on_file (hidden), email_matches}. Same limits as employee_join_check.
+create or replace function public.employee_join_check2(p_emp text, p_full text, p_email text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare st text; v_file text;
+begin
+  st := public.employee_join_check(p_emp, p_full);
+  if st <> 'ok' then return jsonb_build_object('status', st); end if;
+  select email into v_file from public.member_roster where employee_id = trim(p_emp) and email is not null order by id limit 1;
+  return jsonb_build_object('status', 'ok',
+    'email_on_file', public.mask_email(v_file),
+    'email_matches', v_file is null or lower(trim(v_file)) = lower(trim(coalesce(p_email, ''))));
+end $$;
+revoke all on function public.employee_join_check2(text, text, text) from public;
+grant execute on function public.employee_join_check2(text, text, text) to anon, authenticated;

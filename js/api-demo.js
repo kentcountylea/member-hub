@@ -248,7 +248,8 @@ export const api = {
     return i ? { valid: true, full_name: i.full_name, badge_number: i.badge_number } : { valid: c.trim().toUpperCase() === "DEMO-DEMO-DEMO" ? true : false };
   },
   // DEMO: 01/09/2012 "matches the list"; any other date "differs".
-  async employeeCheck(emp, name) { await wait(); return emp === "12345" ? "ok" : emp === "99999" ? "in_use" : "no_match"; },
+  async employeeCheck(emp, name, email) { await wait(); const st = emp === "12345" ? "ok" : emp === "99999" ? "in_use" : "no_match";
+    return st !== "ok" ? { status: st } : { status: "ok", email_on_file: "p•••@example.org", email_matches: (email || "").toLowerCase() === "pat@example.org" }; },
   async checkSeniority(code, name, date) { return date === "2012-01-09" ? "matched" : "differs"; },
   async mySeniority(date, keep) {
     const st = date === "2012-01-09" ? "matched" : "differs";
