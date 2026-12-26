@@ -3156,6 +3156,34 @@ end $$;
 revoke all on function public.roster_invite(bigint) from public, anon;
 grant execute on function public.roster_invite(bigint) to authenticated;
 
+-- Administrators add or fix the email and phone of someone on the roster who hasn't joined yet.
+-- Dues loading never changes these. An unused invite follows the new email.
+create or replace function public.roster_set_contact(p_id bigint, p_email text, p_phone text) returns void
+language plpgsql security definer set search_path = public as $$
+declare r record;
+  v_email text := nullif(trim(coalesce(p_email, '')), '');
+  v_phone text := nullif(left(trim(coalesce(p_phone, '')), 30), '');
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  if v_email is not null and (length(v_email) > 254 or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$') then
+    raise exception 'That email address doesn''t look right.';
+  end if;
+  select * into r from public.member_roster where id = p_id for update;
+  if not found then raise exception 'Not on the roster.'; end if;
+  if v_email is not null and exists (select 1 from public.member_roster o where o.id <> p_id and lower(o.email) = lower(v_email)) then
+    raise exception 'Someone else on the list already has that email.';
+  end if;
+  update public.member_roster set email = v_email, phone = v_phone where id = p_id;
+  if r.invite_code is not null then
+    update public.invite_codes set email = v_email where code = r.invite_code and used_by is null;
+  end if;
+  perform public.log_action('roster.contact_changed', jsonb_build_object('name', r.full_name,
+    'email', case when r.email is not distinct from v_email then 'unchanged' when v_email is null then 'removed' else 'set' end,
+    'phone', case when r.phone is not distinct from v_phone then 'unchanged' when v_phone is null then 'removed' else 'set' end));
+end $$;
+revoke all on function public.roster_set_contact(bigint, text, text) from public, anon;
+grant execute on function public.roster_set_contact(bigint, text, text) to authenticated;
+
 -- ============================================================================
 -- 27. MONTHLY BACKUP TO GOOGLE DRIVE
 -- A Google Apps Script in the security officer's Google Drive calls backup_export()

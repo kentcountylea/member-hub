@@ -3862,10 +3862,16 @@ async function viewRosterPerson(id) {
         <p style="margin:0 0 8px"><span class="badge b-pending">Hasn't joined the app yet</span>${r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}</p>
         ${r.email || r.phone ? contactBtns(r) : ""}
         <p class="small muted">${[r.email || "No email on file", r.phone, r.unit].filter(Boolean).join(" · ")}<br>${r.invited_at ? "Invited " + ago(r.invited_at) + "." : "Not invited yet."}</p>
-        <button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button>
+        <div class="btn-row"><button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button><button class="btn btn-ghost" id="pedit">Edit email and phone</button></div>
         <div class="hint">Sends their personal invite by email or text. It works once, for them only.</div></div>`,
     mount(root) {
       $("#pinv", root).onclick = async e => { const code = await busy(e.currentTarget, () => api.roster.invite(r.id)); sendRosterInvite(r, code); e.currentTarget.textContent = "Send the invite again"; };
+      $("#pedit", root).onclick = () => modal(html`<h2>Email and phone</h2><p class="small muted">For ${r.full_name}. Used to send their invite. Saved right away and recorded in the audit log.</p>
+        <form id="cf"><label for="ce">Email</label><input id="ce" type="email" maxlength="254" autocomplete="off" value="${r.email || ""}" placeholder="name@example.com">
+        <label for="cp">Cell phone</label><input id="cp" type="tel" maxlength="30" autocomplete="off" value="${r.phone || ""}" placeholder="(616) 555-0100">
+        <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Save</button></div></form>`,
+        (md, close) => { $("#cf", md).onsubmit = async e => { e.preventDefault();
+          try { await busy(e.submitter || $("#cf .btn-primary", md), () => api.roster.setContact(r.id, $("#ce", md).value, $("#cp", md).value)); close(); toast("Saved"); render(); } catch { /* busy() already showed the error */ } }; });
     }
   };
 }

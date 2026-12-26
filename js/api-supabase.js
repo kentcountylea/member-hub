@@ -305,7 +305,8 @@ export const api = {
   },
   roster: {
     async list() { return check(await sb.rpc("roster_list")); },
-    async invite(id) { return check(await sb.rpc("roster_invite", { p_id: id })); }
+    async invite(id) { return check(await sb.rpc("roster_invite", { p_id: id })); },
+    async setContact(id, email, phone) { check(await sb.rpc("roster_set_contact", { p_id: id, p_email: email, p_phone: phone })); }
   },
   async markHandled(id) { check(await sb.from("threads").update({ awaiting_board: false }).eq("id", id)); },
   // Board → member messages. All writes go through server functions that check who may send and see.

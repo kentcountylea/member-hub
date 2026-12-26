@@ -538,7 +538,11 @@ export const api = {
       need(isAdmin(), "Administrators only.");
       return wait(this._d().map(r => { const p = db.profiles.find(x => x.email === r.email || x.full_name === r.full_name); return { ...r, joined_id: p?.id || null, joined_at: p?.created_at || null }; }));
     },
-    async invite(id) { const r = this._d().find(x => x.id === id); r.invite_code ||= "DEMO-" + String(1000 + id); r.invited_at = now(); save(); return wait(r.invite_code); }
+    async invite(id) { const r = this._d().find(x => x.id === id); r.invite_code ||= "DEMO-" + String(1000 + id); r.invited_at = now(); save(); return wait(r.invite_code); },
+    async setContact(id, email, phone) { const r = this._d().find(x => x.id === id); email = (email || "").trim() || null;
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("That email address doesn't look right.");
+      if (email && this._d().some(x => x.id !== id && (x.email || "").toLowerCase() === email.toLowerCase())) throw new Error("Someone else on the list already has that email.");
+      r.email = email; r.phone = (phone || "").trim() || null; save(); return wait(); }
   },
   async markHandled(id) { const t = (db.threads || []).find(x => x.id === id); if (t) { t.awaiting_board = false; save(); } },
   dm: {
