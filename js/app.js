@@ -4075,9 +4075,10 @@ async function viewRoster() {
   const joined = all.filter(r => r.joined_id).length;
   const q = rosterQuery.trim().toLowerCase();
   const offDues = all.filter(r => r.dues_status === "not_on_list" && r.review !== "keep").length;
-  if (rosterFilter !== "dues" || !offDues) rosterFilter = "not";
+  const noEmail = all.filter(r => !r.joined_id && !(r.email || "").trim()).length;
+  if (!(rosterFilter === "dues" && offDues) && !(rosterFilter === "noemail" && noEmail)) rosterFilter = "not";
   const REVIEW = { keep: ["b-open", "Kept: member"], quit: ["b-closed", "Quit"], retired: ["b-closed", "Retired"], unknown: ["b-pending", "Status unknown"] };
-  const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "not" ? !r.joined_id : r.joined_id))
+  const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "noemail" ? !r.joined_id && !(r.email || "").trim() : rosterFilter === "not" ? !r.joined_id : r.joined_id))
     && (!q || [r.full_name, r.email, r.unit].join(" ").toLowerCase().includes(q)));
   const pct = all.length ? Math.round(joined / all.length * 100) : 0;
   return {
@@ -4086,7 +4087,7 @@ async function viewRoster() {
         <div class="meter" style="margin-top:8px"><span style="width:${pct}%"></span></div>
         <p class="small muted" style="margin:8px 0 0">From the union's member list. Only administrators can see this page. Tap <b>Invite</b> to send someone their personal invite by email or text.</p></div>
       <input id="rq" type="search" placeholder="Search name, email or Dispatch" value="${rosterQuery}">
-      ${offDues ? html`<div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ["dues", `Not on dues list (${offDues})`]].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>` : ""}
+      ${offDues || noEmail ? html`<div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ...(noEmail ? [["noemail", `No email (${noEmail})`]] : []), ...(offDues ? [["dues", `Not on dues list (${offDues})`]] : [])].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>` : ""}
       ${list.length ? html`<div class="card list">${list.map(r => html`<div class="item">
           <div class="grow"><a href="${r.joined_id ? "#/admin/member/" + r.joined_id : "#/admin/person/" + r.id}" style="color:inherit;text-decoration:none"><b>${r.full_name}</b></a>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
             <div class="small muted">${r.email || "No email"}${r.joined_id ? html` · <span class="ok-text">✓ Joined ${fmtDay(r.joined_at)}</span>` : r.invited_at ? ` · Invited ${ago(r.invited_at)}` : ""}</div></div>
