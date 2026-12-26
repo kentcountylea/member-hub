@@ -9,7 +9,7 @@ This guide takes you from "folder of files" to "members using the app on their p
 | **The app** (the screens members see) | Hosted as a website that installs to the phone's home screen | GitHub Pages |
 | **The database** (accounts, votes, messages) | Stores everything securely, with sign-in | Supabase (free plan) |
 
-> **Before you start:** create a union email account, such as a new Gmail like `foplc.memberapp@gmail.com`. Use it for **both** GitHub and Supabase. The app then belongs to the union, not to you personally, and the next board can take over. Write the passwords down in the union's records. Turn on two-step verification for all three accounts.
+> **Before you start:** create a union email account, such as a new Gmail (the union uses `kcsofoplc@gmail.com`). Use it for **both** GitHub and Supabase. The app then belongs to the union, not to you personally, and the next board can take over. Write the passwords down in the union's records. Turn on two-step verification for all three accounts.
 
 ---
 
@@ -97,7 +97,7 @@ Notifications are what make members actually vote. They're sent when a vote open
 3. **Both keys → Supabase:** left menu → **Edge Functions** → **Secrets** (or **Manage secrets**). Add:
    - `VAPID_PUBLIC_KEY` = the public key
    - `VAPID_PRIVATE_KEY` = the private key
-   - `VAPID_SUBJECT` = `mailto:` followed by your union email, e.g. `mailto:foplc.memberapp@gmail.com`
+   - `VAPID_SUBJECT` = `mailto:` followed by your union email, e.g. `mailto:kcsofoplc@gmail.com`
 4. **Add the sending function:** **Edge Functions** → **Deploy a new function** → **Via Editor**.
    - Name it exactly: `notify`
    - Delete the sample code. Paste everything from `supabase/functions/notify/index.ts` (open it in Notepad/TextEdit).
@@ -274,7 +274,7 @@ The same hourly job also sends each member a "🎂 Happy birthday" phone notific
 
 ### Monthly backup to Google Drive
 
-Only the security officer (Chris) can set this up: **More → Security monitor → Monthly Google Drive backup → Set up the backup**. The app shows a short script and the steps: paste it into a new project at script.google.com, run **setup** once and allow it. From then on, on the 1st of every month at about 6 AM, a new spreadsheet goes into the private Drive folder **FOPLC Member Hub backups**, with tabs for Members, IA cases (including executive-only), IA notes, IA history, Board votes, Board ballots and Member votes (totals only). Dates of birth and secret-ballot choices are never included. Google emails you if a backup fails. The Security monitor shows the date of the last backup. **Set up again** makes a new key and stops the old script; **Turn off backup** stops it entirely. When the app moves to the union's accounts, set it up again from the union's Google account and remove your copies.
+Only the security officer (Chris) can set this up: **More → Security monitor → Monthly Google Drive backup → Set up the backup**. The app shows a short script and the steps: paste it into a new project at script.google.com, run **setup** once and allow it. From then on, on the 1st of every month at about 6 AM, a new spreadsheet goes into the private Drive folder **FOPLC Member Hub backups**, with tabs for Members, IA cases (including executive-only), IA notes, IA history, Board votes, Board ballots and Member votes (totals only). Dates of birth and secret-ballot choices are never included. Google emails you if a backup fails. The Security monitor shows the date of the last backup. **Set up again** makes a new key and stops the old script; **Turn off backup** stops it entirely. Always set it up from the union's Google account (`unionGoogle` in `js/config.js`, now `kcsofoplc@gmail.com`), never a personal one. To move it from another account: **Set up again** while signed in to the union account, check that the new backup arrives, then in the old account delete the **Member Hub backup** script project and the **FOPLC Member Hub backups** folder (move any spreadsheets you want to keep first).
 
 ### Event reminders
 About **one day before** each event, the app sends a phone reminder ("⏰ Tomorrow: …"). Board-only events remind only the board. Events posted less than a day ahead don't get a reminder, because the "new event" notification already went out. If you change an event's date or time, it gets reminded again.

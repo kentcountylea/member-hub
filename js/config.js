@@ -13,6 +13,9 @@ window.APP_CONFIG = {
   // Email members can use if they're locked out (shown on the sign-in screen)
   supportEmail: "",
 
+  // The union's Google account: monthly Drive backups and vote emails come from it
+  unionGoogle: "kcsofoplc@gmail.com",
+
   // From Supabase → Project Settings → API.
   // Leave both blank to run the app in DEMO MODE (fake data, nothing saved online).
   supabaseUrl: "https://dzhhcdspjefxkfnipgrl.supabase.co",
