@@ -49,6 +49,8 @@ alter table public.profiles add column if not exists seniority_date date;
 alter table public.profiles add column if not exists seniority_check text;
 alter table public.profiles add column if not exists seniority_list_date date;
 alter table public.profiles add column if not exists seniority_list_name text;
+alter table public.profiles add column if not exists dues_employee_id text;
+alter table public.profiles add column if not exists dues_override boolean not null default false;
 
 create table if not exists public.invite_codes (
   code          text primary key,
@@ -476,6 +478,7 @@ begin
     new.email := old.email; new.id := old.id; new.created_at := old.created_at; new.title := old.title;
     new.seniority_date := old.seniority_date; new.seniority_check := old.seniority_check;
     new.seniority_list_date := old.seniority_list_date; new.seniority_list_name := old.seniority_list_name;
+    new.dues_employee_id := old.dues_employee_id; new.dues_override := old.dues_override;
   end if;
   return new;
 end $$;
@@ -542,6 +545,9 @@ declare p public.polls%rowtype; v_receipt text := public.random_code(8);
         v_wi text := regexp_replace(trim(coalesce(p_writein, '')), '\s+', ' ', 'g'); v_is_wi boolean;
 begin
   if not public.is_member() then raise exception 'Only active members can vote.'; end if;
+  if not public.dues_eligible(auth.uid()) then
+    raise exception 'Only members on the current dues list can vote. If that''s a mistake, contact an administrator.';
+  end if;
   if coalesce((select value from public.app_settings where key = 'vote_email_link'), 'false'::jsonb) = 'true'::jsonb
      and not public.vote_is_verified('poll', p_poll) then
     raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote.';
@@ -3070,24 +3076,28 @@ drop policy if exists "roster admin" on public.member_roster;
 create policy "roster admin" on public.member_roster for all using (public.is_admin()) with check (public.is_admin());
 
 -- Roster with who has joined (by their invite, or by the same email or name on a member account).
+-- Roster with who has joined, and their dues status (section 35).
+drop function if exists public.roster_list();
 create or replace function public.roster_list() returns table (id bigint, full_name text, email text, phone text, unit text,
-  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz)
+  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz, dues_status text)
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.is_admin() then raise exception 'Administrators only.'; end if;
   return query
-    select r.id, r.full_name, r.email, r.phone, r.unit, r.invite_code, r.invited_at, j.id, j.created_at
+    select r.id, r.full_name, r.email, r.phone, r.unit, r.invite_code, r.invited_at, j.id, j.created_at, r.dues_status
       from public.member_roster r
       left join lateral (
         select p.id, p.created_at from public.profiles p
          where p.id = (select ic.used_by from public.invite_codes ic where ic.code = r.invite_code)
             or (r.email is not null and lower(p.email) = lower(r.email))
             or public.norm_name(p.full_name) = public.norm_name(r.full_name)
+            or (r.employee_id is not null and p.dues_employee_id = r.employee_id)
          order by p.created_at limit 1) j on true
      order by r.full_name;
 end $$;
 revoke all on function public.roster_list() from public, anon;
 grant execute on function public.roster_list() to authenticated;
+
 
 -- Make (or reuse) a personal member invite for one person on the roster.
 create or replace function public.roster_invite(p_id bigint) returns text
@@ -3537,10 +3547,14 @@ language plpgsql security definer set search_path = public as $$
 declare e public.elections;
 begin
   if not public.is_member() then raise exception 'Only active members can nominate.'; end if;
+  if not public.dues_eligible(auth.uid()) then raise exception 'Only members on the current dues list can nominate. If that''s a mistake, contact an administrator.'; end if;
   select * into e from public.elections where id = p_id;
   if e.id is null then raise exception 'Election not found.'; end if;
   if public.election_state(e) <> 'nominating' then raise exception 'Nominations are closed.'; end if;
   if not exists (select 1 from public.profiles where id = p_nominee and active) then raise exception 'Pick an active member.'; end if;
+  if not public.dues_eligible(p_nominee) then
+    raise exception '% isn''t on the current dues list, so they can''t be nominated (By-Law 10: members in good standing).', (select full_name from public.profiles where id = p_nominee);
+  end if;
   if exists (select 1 from public.election_nominees where election_id = p_id and user_id = p_nominee and status = 'declined') then
     raise exception '% has declined the nomination for this election.', (select full_name from public.profiles where id = p_nominee);
   end if;
@@ -3559,6 +3573,9 @@ begin
   if e.id is null then raise exception 'Election not found.'; end if;
   if public.election_state(e) not in ('nominating', 'confirming') then raise exception 'Voting has already opened, so the ballot can''t change. Talk to the Election Official.'; end if;
   if not exists (select 1 from public.election_nominees where election_id = p_id and user_id = auth.uid()) then raise exception 'You haven''t been nominated for this seat.'; end if;
+  if p_answer = 'accepted' and not public.dues_eligible(auth.uid()) then
+    raise exception 'You aren''t on the current dues list, so you can''t accept. If that''s a mistake, contact an administrator.';
+  end if;
   if p_answer = 'accepted' then
     select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
      where n.user_id = auth.uid() and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
@@ -3584,6 +3601,9 @@ begin
   if e.id is null then raise exception 'Election not found.'; end if;
   if public.election_state(e) not in ('nominating', 'confirming') then raise exception 'The nominee list is locked once voting opens.'; end if;
   if not exists (select 1 from public.profiles where id = p_user and active) then raise exception 'Pick an active member.'; end if;
+  if p_status <> 'declined' and not public.dues_eligible(p_user) then
+    raise exception '% isn''t on the current dues list (By-Law 10: members in good standing). An administrator can mark them verified under Members.', (select full_name from public.profiles where id = p_user);
+  end if;
   if p_status = 'accepted' then
     -- By-Law 10, Sec. 2: a member may not be nominated for more than one Executive Board position.
     select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
@@ -3771,3 +3791,182 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.writein_suggest(uuid, text) from public, anon;
 grant execute on function public.writein_suggest(uuid, text) to authenticated;
+
+-- =====================================================================
+-- 35. COUNTY DUES LIST (who is a current member)
+-- The County's union-dues deduction files (Law enforcement and Dispatch)
+-- are loaded here each pay period. They decide who can vote and be
+-- nominated (members in good standing, By-Law 10), supply write-in names,
+-- and keep the roster current. Administrators only; never on GitHub.
+-- Board members and administrators are always eligible: Executive Board
+-- members are exempt from dues during their term (By-Law 14, Sec. 2).
+-- =====================================================================
+create table if not exists public.dues_list (
+  employee_id text primary key,
+  last_name   text not null,
+  first_name  text not null,
+  middle      text,
+  unit        text not null check (unit in ('Law enforcement', 'Dispatch')),
+  amount      numeric(8, 2),
+  plan        text,
+  pay_period  date not null,
+  loaded_at   timestamptz not null default now()
+);
+alter table public.dues_list enable row level security;
+drop policy if exists "dues list admin read" on public.dues_list;
+create policy "dues list admin read" on public.dues_list for select using (public.is_admin());
+
+alter table public.member_roster add column if not exists employee_id text;
+alter table public.member_roster add column if not exists dues_status text check (dues_status in ('paying', 'zero', 'not_on_list'));
+alter table public.profiles add column if not exists dues_employee_id text;
+alter table public.profiles add column if not exists dues_override boolean not null default false;
+
+-- Find one person on the dues list by name. Nicknames count ("Chris" = Christopher). Ambiguous → null.
+create or replace function public.dues_match(p_full text, p_pref text default null) returns text
+language sql stable security definer set search_path = public as $$
+  with t as (
+    select array_agg(public.norm_name(x) order by i) toks
+      from unnest(regexp_split_to_array(trim(coalesce(p_full, '')), '\s+')) with ordinality u(x, i)
+     where public.norm_name(x) not in ('', 'jr', 'sr', 'ii', 'iii', 'iv')),
+  w as (
+    select toks[1] f, toks[array_length(toks, 1)] l, array_to_string(toks[2:], '') lfull, public.norm_name(p_pref) pf from t
+     where array_length(toks, 1) >= 2),
+  m as (
+    select d.employee_id from public.dues_list d, w
+     where public.norm_name(d.last_name) in (w.l, w.lfull)
+       and (public.norm_name(d.first_name) in (w.f, w.pf)
+            or exists (select 1 from public.name_nicknames n where (n.formal = public.norm_name(d.first_name) and n.nick in (w.f, w.pf))
+                                                                 or (n.nick = public.norm_name(d.first_name) and n.formal in (w.f, w.pf))))),
+  -- Fallback: same last name and first initial, when only one person on the list fits.
+  i as (
+    select d.employee_id from public.dues_list d, w
+     where public.norm_name(d.last_name) in (w.l, w.lfull) and left(public.norm_name(d.first_name), 1) = left(w.f, 1))
+  select case when (select count(*) from m) = 1 then (select employee_id from m)
+              when (select count(*) from m) = 0 and (select count(*) from i) = 1 then (select employee_id from i) end
+$$;
+revoke all on function public.dues_match(text, text) from public, anon, authenticated;
+
+-- In good standing for voting and running: on the current dues list, a board member or administrator,
+-- or verified by an administrator. Until a dues list is loaded, everyone active counts.
+create or replace function public.dues_eligible(p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.profiles p where p.id = p_user and p.active and (
+      p.role in ('board', 'admin') or p.dues_override
+      or not exists (select 1 from public.dues_list)
+      or exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id)))
+$$;
+revoke all on function public.dues_eligible(uuid) from public, anon, authenticated;
+
+-- After a new dues list is loaded: link app accounts, update the roster, add anyone missing.
+create or replace function public.dues_sync_internal() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare added int; linked int;
+begin
+  if not exists (select 1 from public.dues_list) then return jsonb_build_object('error', 'No dues list loaded'); end if;
+  -- App accounts: link by name where not linked yet, and only if no other account has that person.
+  update public.profiles p set dues_employee_id = x.eid
+    from (select id, eid from (select p2.id, public.dues_match(p2.full_name, p2.preferred_name) eid, count(*) over (partition by public.dues_match(p2.full_name, p2.preferred_name)) n
+                                 from public.profiles p2 where p2.dues_employee_id is null) y where n = 1) x
+   where p.id = x.id and x.eid is not null
+     and not exists (select 1 from public.profiles o where o.dues_employee_id = x.eid);
+  get diagnostics linked = row_count;
+  -- Roster: link by name, then refresh unit and dues status.
+  -- A dues-payer listed twice on the roster links only once; the other copy shows as not on the list for review.
+  update public.member_roster r set employee_id = x.eid
+    from (select id, eid from (select r2.id, public.dues_match(r2.full_name) eid, row_number() over (partition by public.dues_match(r2.full_name) order by r2.email is null, r2.id) k
+                                 from public.member_roster r2 where r2.employee_id is null) y where k = 1) x
+   where r.id = x.id and x.eid is not null
+     and not exists (select 1 from public.member_roster o where o.employee_id = x.eid);
+  update public.member_roster r set
+    dues_status = case when d.employee_id is null then 'not_on_list' when coalesce(d.amount, 0) > 0 then 'paying' else 'zero' end,
+    unit = coalesce(d.unit, r.unit)
+    from public.member_roster r2 left join public.dues_list d on d.employee_id = r2.employee_id
+   where r.id = r2.id;
+  -- Anyone paying dues who isn't on the roster yet.
+  insert into public.member_roster(full_name, unit, employee_id, dues_status)
+  select d.first_name || ' ' || d.last_name, d.unit, d.employee_id, case when coalesce(d.amount, 0) > 0 then 'paying' else 'zero' end
+    from public.dues_list d
+   where not exists (select 1 from public.member_roster r where r.employee_id = d.employee_id);
+  get diagnostics added = row_count;
+  return jsonb_build_object(
+    'dues', (select count(*) from public.dues_list),
+    'pay_period', (select max(pay_period) from public.dues_list),
+    'accounts_linked_now', linked,
+    'accounts_not_on_list', (select count(*) from public.profiles p where p.active and not public.dues_eligible(p.id)),
+    'roster_added', added,
+    'roster_paying', (select count(*) from public.member_roster where dues_status = 'paying'),
+    'roster_zero', (select count(*) from public.member_roster where dues_status = 'zero'),
+    'roster_not_on_list', (select count(*) from public.member_roster where dues_status = 'not_on_list'));
+end $$;
+revoke all on function public.dues_sync_internal() from public, anon, authenticated;
+
+-- Administrators: dues status of every app account, and the override.
+create or replace function public.dues_account_status() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_admin() then null else jsonb_build_object(
+    'pay_period', (select max(pay_period) from public.dues_list),
+    'loaded', exists (select 1 from public.dues_list),
+    'accounts', (select coalesce(jsonb_object_agg(p.id, jsonb_build_object(
+        'status', case when d.employee_id is not null then (case when coalesce(d.amount, 0) > 0 then 'paying' else 'zero' end)
+                       when p.role in ('board', 'admin') then 'board' when p.dues_override then 'verified' else 'not_found' end,
+        'unit', d.unit, 'override', p.dues_override)), '{}'::jsonb)
+      from public.profiles p left join public.dues_list d on d.employee_id = p.dues_employee_id)) end
+$$;
+revoke all on function public.dues_account_status() from public, anon;
+grant execute on function public.dues_account_status() to authenticated;
+
+create or replace function public.dues_set_override(p_user uuid, p_on boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  update public.profiles set dues_override = p_on where id = p_user;
+  perform public.log_action('dues.override', jsonb_build_object('member', (select full_name from public.profiles where id = p_user), 'on', p_on));
+end $$;
+revoke all on function public.dues_set_override(uuid, boolean) from public, anon;
+grant execute on function public.dues_set_override(uuid, boolean) to authenticated;
+
+-- Write-in suggestions come from the dues list (current members) once one is loaded.
+create or replace function public.writein_suggest(p_poll uuid, p_q text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with q as (
+    select array_agg(t) toks from (
+      select public.norm_name(x) t from unnest(regexp_split_to_array(trim(coalesce(p_q, '')), '[\s,]+')) x) z where t <> ''),
+  ok as (
+    select public.is_member() and exists (select 1 from public.polls p where p.id = p_poll and p.allow_writein
+             and p.closed_early_at is null and now() >= p.opens_at and now() < p.closes_at)
+       and length(array_to_string((select toks from q), '')) >= 2 as go),
+  people as (
+    select 1 src, d.first_name f, regexp_split_to_array(d.last_name, '[\s-]+') l, null::text pref, d.first_name || ' ' || d.last_name display
+      from public.dues_list d
+    union all
+    select 2, s.first_name, s.last_names, null::text, trim(s.first_name || ' ' || array_to_string(s.last_names, ' '))
+      from public.seniority_list s where s.first_name is not null and not exists (select 1 from public.dues_list)
+    union all
+    select 3, split_part(trim(pr.full_name), ' ', 1), (regexp_split_to_array(trim(pr.full_name), '\s+'))[2:], pr.preferred_name, trim(pr.full_name)
+      from public.profiles pr where pr.active and coalesce(trim(pr.full_name), '') <> '' and public.dues_eligible(pr.id)),
+  cand as (
+    select pe.*, public.norm_name(pe.f) nf,
+           array(select public.norm_name(x) from unnest(pe.l) x) nl,
+           array[public.norm_name(pe.f), public.norm_name(pe.pref)]
+             || array(select nick from public.name_nicknames where formal = public.norm_name(pe.f))
+             || array(select formal from public.name_nicknames where nick = public.norm_name(pe.f)) fv
+      from people pe, ok where ok.go),
+  hit as (
+    select distinct on (c.nf || '|' || array_to_string(c.nl, '')) c.display, c.src
+      from cand c, q
+     where not exists (
+       select 1 from unnest(q.toks) t
+        where not exists (select 1 from unnest(c.fv) v where v <> '' and v like t || '%')
+          and not exists (select 1 from unnest(c.nl) v where v <> '' and v like t || '%'))
+     order by c.nf || '|' || array_to_string(c.nl, ''), c.src)
+  select coalesce((select jsonb_agg(display order by display) from (select display from hit order by display limit 8) h), '[]'::jsonb)
+$$;
+
+-- Only members in good standing can be nominated (nominees asked/accepted) or vote in member votes.
+create or replace function public.election_ineligible() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_member() then '[]'::jsonb else
+    coalesce((select jsonb_agg(p.id) from public.profiles p where p.active and not public.dues_eligible(p.id)), '[]'::jsonb) end
+$$;
+revoke all on function public.election_ineligible() from public, anon;
+grant execute on function public.election_ineligible() to authenticated;

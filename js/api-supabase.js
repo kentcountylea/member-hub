@@ -185,6 +185,7 @@ export const api = {
 
   elections: {
     async list() { return check(await sb.rpc("election_list")) || []; },
+    async ineligible() { return check(await sb.rpc("election_ineligible")) || []; },
     async live() { return check(await sb.rpc("election_live")) || []; },
     async create(f) { return check(await sb.rpc("election_create", { p_seat: f.seat, p_details: f.details, p_nominations_close: f.nominations_close })); },
     async nominate(id, nominee) { check(await sb.rpc("election_nominate", { p_id: id, p_nominee: nominee })); },
@@ -292,6 +293,10 @@ export const api = {
     const [a, b] = await Promise.all([sb.from("thread_messages").select("thread_id").ilike("body", like).limit(200),
       sb.from("dm_messages").select("thread_id").ilike("body", like).limit(200)]);
     return { board: [...new Set(check(a).map(x => x.thread_id))], dm: [...new Set(check(b).map(x => x.thread_id))] };
+  },
+  dues: {
+    async status() { return check(await sb.rpc("dues_account_status")); },
+    async setOverride(id, on) { check(await sb.rpc("dues_set_override", { p_user: id, p_on: on })); }
   },
   roster: {
     async list() { return check(await sb.rpc("roster_list")); },

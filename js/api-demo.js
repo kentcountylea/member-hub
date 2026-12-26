@@ -360,6 +360,7 @@ export const api = {
           my_status: ids.includes(db.me) ? (e.answers || {})[db.me] || "pending" : null, my_responded_at: (e.meta || {})[db.me]?.at || null };
       }));
     },
+    async ineligible() { return wait([]); },
     async live() {
       const m = me(); const out = [];
       for (const e of db.elections || []) {
@@ -685,6 +686,10 @@ export const api = {
     async audit() { return wait(db.audit); }
   },
 
+  dues: {
+    async status() { return wait({ loaded: false, pay_period: null, accounts: {} }); },
+    async setOverride() { return wait(); }
+  },
   backup: {
     async status() { return wait(db.backup || { on: false }); },
     async newKey() { need(isAdmin(), "Only the security officer can set up backups."); db.backup = { on: true, created_at: now(), last_used_at: null, last_rows: null }; save(); return wait("demo" + "0".repeat(60)); },
