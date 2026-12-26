@@ -4182,7 +4182,8 @@ async function viewMember(id) {
               ${m.email ? html`<button type="button" class="item" id="mrs"><div class="grow"><b>Send password reset email</b><div class="small muted">They get a link to set a new password</div></div></button>` : ""}
               <button type="button" class="item" id="mso"><div class="grow"><b>Sign out everywhere</b><div class="small muted">Ends their sessions on every device</div></div></button>
               <button type="button" class="item" id="mdel"><div class="grow"><b style="color:var(--danger,#b42318)">Delete member</b><div class="small muted">Permanently remove this account</div></div></button>
-            </div>` : m.id !== S.me.id ? html`<p class="hint" style="margin-top:12px">Only an administrator can change board members and administrators.</p>` : ""}</div>`,
+            </div>` : m.id !== S.me.id ? html`<p class="hint" style="margin-top:12px">Only an administrator can change board members and administrators.</p>` : ""}
+          ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>IA cases</h2><span class="small muted">Admins only</span></div><div id="mcases"><div class="small muted">Loading…</div></div>` : ""}</div>`,
     mount(md) {
       const close = () => {};
       setTimeout(() => { const dov = document.querySelector("#dov"); if (dov) dov.onchange = async () => { try { await api.dues.setOverride(m.id, dov.checked); toast(dov.checked ? "Marked as a verified member" : "Verification removed"); } catch (err) { dov.checked = !dov.checked; toast(err.message); } }; }, 0);
@@ -4194,6 +4195,7 @@ async function viewMember(id) {
         $("#th", md).textContent = { member: "Members have no board title.", board: "Trustees on the board.", exec: "Executive board titles. Required.", admin: "Optional. An admin with a board seat also gets that seat's access; President, Vice President, Secretary or Treasurer gives executive access." }[t];
       };
       $("#r", md)?.addEventListener("change", () => { $("#t", md).value = ""; fillTitles(); }); fillTitles();
+      if (isAdmin()) memberCases(m, $("#mcases", md));
       $("#mso", md)?.addEventListener("click", async () => {
         if (!await confirmBox(`Sign ${m.full_name} out everywhere?`, "Every device they're signed in on will be signed out. They can sign in again with their password. A device that was already open can keep working for up to an hour; uncheck Active member to block them completely.", "Sign out everywhere", true)) return;
         const n = await api.admin.signOutMember(m.id); close(); toast(`Signed out of ${n} session${n === 1 ? "" : "s"}`);
@@ -4206,6 +4208,27 @@ async function viewMember(id) {
       if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(); await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
     }
   };
+}
+
+// Admin-only: a member's IA cases, with tools to link and unlink cases entered by name.
+async function memberCases(m, box) {
+  let r;
+  try { r = await api.admin.record(m.id); } catch (e) { box.innerHTML = html`<div class="err">${e.message}</div>`.toString(); return; }
+  const caseLine = c => html`${c.case_date ? fmtDate0(c.case_date) : "No date"}${c.ia_number ? " · " + c.ia_number : ""}${c.nature ? " · " + c.nature : ""}`;
+  box.innerHTML = html`
+    <div class="card" style="margin:0">
+            ${r.cases.length ? html`<p style="margin:0 0 6px"><b>${r.cases.length} IA case${r.cases.length === 1 ? "" : "s"}</b> on record · ${r.cases.filter(c => c.status === "open").length} open</p>
+        <div class="list">${r.cases.map(c => html`<div class="item"><a class="grow" href="#/discipline/${c.id}"><b>${caseLine(c)}</b><div class="small muted">${c.punishment ? "Outcome: " + c.punishment : c.status === "open" ? "Open" : "No outcome recorded"}</div></a><button type="button" class="btn btn-sm btn-ghost" data-unlink="${c.id}">Unlink</button></div>`)}</div>`
+        : html`<p class="small muted" style="margin:0 0 6px">No IA cases linked to this member.</p>`}
+      ${r.suggestions.length ? html`<div class="callout-soft" style="margin-top:8px"><b class="small">Possible matches by name</b><p class="small muted" style="margin:2px 0 6px">From cases entered by name. Confirm the ones that are this member.</p>
+        ${r.suggestions.map(c => html`<div class="item" style="padding:6px 0"><div class="grow small"><b>${c.member_name}</b> · ${caseLine(c)}</div><button type="button" class="btn btn-sm btn-primary" data-link="${c.id}">Confirm</button></div>`)}</div>` : ""}
+      ${r.unlinked.length ? html`<label for="lk" style="margin-top:10px">Link another case by hand</label>
+        <div class="btn-row" style="margin:0"><select id="lk" style="flex:1"><option value="">Choose a case…</option>${r.unlinked.map(c => html`<option value="${c.id}">${c.member_name} · ${c.case_date ? fmtDate0(c.case_date) : "No date"}${c.ia_number ? " · " + c.ia_number : ""}</option>`)}</select><button type="button" class="btn btn-sm btn-ghost" id="lkgo">Link</button></div>` : ""}
+    </div>`.toString();
+  const again = () => memberCases(m, box);
+  $$("[data-link]", box).forEach(b => b.onclick = async () => { await busy(b, () => api.admin.linkCase(b.dataset.link, m.id)); toast("Case linked"); again(); });
+  $$("[data-unlink]", box).forEach(b => b.onclick = async () => { if (!await confirmBox("Unlink this case?", `It stays in Discipline but is no longer counted for ${m.full_name}.`, "Unlink")) return; await busy(b, () => api.admin.linkCase(b.dataset.unlink, null)); toast("Case unlinked"); again(); });
+  $("#lkgo", box)?.addEventListener("click", async e => { const v = $("#lk", box).value; if (!v) return toast("Choose a case first"); await busy(e.currentTarget, () => api.admin.linkCase(v, m.id)); toast("Case linked"); again(); });
 }
 
 function deleteMemberDialog(m) {
