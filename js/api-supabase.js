@@ -16,7 +16,7 @@ function friendly(msg) {
   if (/Invalid login credentials/i.test(msg)) return "Email or password is incorrect.";
   if (/User already registered/i.test(msg)) return "An account with this email already exists. Try signing in or resetting your password.";
   if (/Password should be at least/i.test(msg)) return "Password must be at least 8 characters.";
-  if (/EMAIL_LINK_REQUIRED/.test(msg)) return "For security, open the voting link we email you, then vote within 30 minutes.";
+  if (/EMAIL_LINK_REQUIRED/.test(msg)) return "For security, open the voting link we email you, then vote.";
   if (/only request this after|For security purposes/i.test(msg)) return "A voting link was just sent. For security you can request another in about a minute.";
   if (/Signups not allowed for otp|User not found/i.test(msg)) return "We couldn't send a link to the email on your account. Please contact the board.";
   if (/rate limit/i.test(msg)) return "Too many attempts. Please wait a few minutes and try again.";
@@ -458,6 +458,8 @@ export const api = {
   voteLink: {
     fresh() { const t = Date.now() / 1000 - 1800; return amr().some(a => ["otp", "magiclink"].includes(a.method) && a.timestamp >= t); },
     expiresAt() { const ts = amr().filter(a => ["otp", "magiclink"].includes(a.method)).map(a => a.timestamp); return ts.length ? new Date((Math.max(...ts) + 1800) * 1000) : null; },
+    async verify(kind, id) { return check(await sb.rpc("vote_link_verify", { p_kind: kind, p_id: id })); },
+    async verified(kind, id) { return !!check(await sb.rpc("vote_is_verified", { p_kind: kind, p_id: id })); },
     async request(pollId, redirect) {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user?.email;

@@ -529,8 +529,8 @@ declare p public.polls%rowtype; v_receipt text := public.random_code(8);
 begin
   if not public.is_member() then raise exception 'Only active members can vote.'; end if;
   if coalesce((select value from public.app_settings where key = 'vote_email_link'), 'false'::jsonb) = 'true'::jsonb
-     and not public.vote_link_fresh() then
-    raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote within 30 minutes.';
+     and not public.vote_is_verified('poll', p_poll) then
+    raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote.';
   end if;
   select * into p from public.polls where id = p_poll;
   if not found then raise exception 'Vote not found.'; end if;
@@ -2791,10 +2791,10 @@ begin
   if v.id is null or not public.board_vote_visible(v.audience) then raise exception 'Vote not found.'; end if;
   if not exists (select 1 from public.board_vote_voters(v.audience) x where x = auth.uid()) then raise exception 'You are not a voter on this question.'; end if;
   if v.status <> 'open' then raise exception 'This vote is closed.'; end if;
-  -- Same switch as member votes: when on, vote within 30 minutes of opening an emailed voting link.
+  -- Same switch as member votes: when on, vote after opening the emailed voting link for this vote.
   if coalesce((select value from public.app_settings where key = 'vote_email_link'), 'false'::jsonb) = 'true'::jsonb
-     and not public.vote_link_fresh() then
-    raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote within 30 minutes.';
+     and not public.vote_is_verified('bvote', p_id) then
+    raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote.';
   end if;
   if now() >= v.closes_at then perform public.board_vote_settle(p_id); raise exception 'This vote is closed.'; end if;
   if p_choice < 0 or p_choice >= cardinality(v.options) then raise exception 'Pick one of the choices.'; end if;
@@ -3364,3 +3364,42 @@ create table if not exists public.email_log (
 );
 alter table public.email_log enable row level security;
 -- No policies: only the notify function (service role) reads or writes it.
+
+-- Emailed voting links, per vote. Opening the link marks the member as verified
+-- for that one vote, with no time limit after that. The link itself works for
+-- 24 hours (Supabase: Email OTP Expiration = 86400). Never stores a choice.
+create table if not exists public.vote_verified (
+  kind    text not null check (kind in ('poll', 'bvote')),
+  ref_id  uuid not null,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  primary key (kind, ref_id, user_id)
+);
+alter table public.vote_verified enable row level security;
+-- No policies: only the functions below read or write it.
+
+-- Called by the app right after it opens from an emailed voting link (?vote= or ?bvote=).
+-- Counts only if this session was opened with an emailed link in the last 15 minutes.
+create or replace function public.vote_link_verify(p_kind text, p_id uuid) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or p_kind not in ('poll', 'bvote') then return false; end if;
+  if not exists (
+    select 1 from jsonb_array_elements(coalesce(auth.jwt() -> 'amr', '[]'::jsonb)) a
+     where a ->> 'method' in ('otp', 'magiclink')
+       and (a ->> 'timestamp')::bigint >= extract(epoch from now())::bigint - 900) then return false; end if;
+  if p_kind = 'poll' and not (public.is_member() and exists (select 1 from public.polls where id = p_id)) then return false; end if;
+  if p_kind = 'bvote' and not exists (select 1 from public.board_votes v where v.id = p_id and public.board_vote_visible(v.audience)) then return false; end if;
+  insert into public.vote_verified(kind, ref_id, user_id) values (p_kind, p_id, auth.uid()) on conflict do nothing;
+  return true;
+end $$;
+revoke all on function public.vote_link_verify(text, uuid) from public, anon;
+grant execute on function public.vote_link_verify(text, uuid) to authenticated;
+
+create or replace function public.vote_is_verified(p_kind text, p_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select auth.uid() is not null and (
+    exists (select 1 from public.vote_verified where kind = p_kind and ref_id = p_id and user_id = auth.uid())
+    or public.vote_link_fresh())
+$$;
+revoke all on function public.vote_is_verified(text, uuid) from public, anon;
+grant execute on function public.vote_is_verified(text, uuid) to authenticated;

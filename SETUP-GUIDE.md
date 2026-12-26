@@ -123,11 +123,11 @@ Supabase's built-in email sends only 2 emails an hour, which isn't enough for "F
      <h2>Your voting link</h2>
      <p>You asked to vote in the KCSO FOPLC Member Hub. Tap the button to open your ballot:</p>
      <p><a href="{{ .ConfirmationURL }}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Open my ballot</a></p>
-     <p>The link works once, for 30 minutes, and only for you. Don't forward this email.</p>
+     <p>The link works once, for 24 hours, and only for you. Don't forward this email.</p>
      <p>If you didn't ask for this, you can ignore it, but please tell the board.</p>
      ```
    - **Save**
-5. **Authentication → Sign In / Providers → Email** → **Email OTP Expiration** → `1800` (30 minutes) → **Save**.
+5. **Authentication → Sign In / Providers → Email** → **Email OTP Expiration** → `86400` (24 hours, the most Supabase allows) → **Save**. This also applies to password-reset links.
 6. **Vote emails.** These are sent when a vote opens, plus a confirmation after each vote. In Supabase: **Edge Functions → Secrets** → add:
    - `GMAIL_USER` = your union Gmail
    - `GMAIL_APP_PASSWORD` = the same App Password as step 2, with no spaces
@@ -135,7 +135,7 @@ Supabase's built-in email sends only 2 emails an hour, which isn't enough for "F
    - Optional: `MAIL_FROM_NAME` = `KCSO FOPLC Member Hub`
 
    Then in the app: **More → Admin panel → Send me a test email**. Without these secrets, phone notifications still work, but no vote emails are sent.
-7. Test the voting link: in the app, open a TEST vote, tap **Email me my voting link**, and check that the email arrives and opens the ballot.
+7. Test the voting link: in the app, open a TEST vote and press a choice. A window says to check your email. Open the newest email, tap **Open my ballot**, then press your choice again. Opening the link verifies you for that vote only, with no time limit after that. Each press before verifying sends a fresh link, so the newest one is on top of the inbox.
 8. Turn it on for everyone: **More → Admin panel → Require an emailed link to vote**. It applies to member votes and board votes. If email ever has problems during a vote, uncheck the same box and everyone can vote right after signing in.
 
 **What vote emails do:** when a vote opens (member votes when **Notify all members** is checked, and every board vote), everyone who can vote gets an email with an **Open the vote** button. After someone votes, they get a confirmation at the email on their account. A member vote's confirmation has their receipt code but never their choice, because ballots are secret. A board vote's confirmation says how they voted, since board votes are recorded. Each email goes out only once, in Bcc batches of 50 so no one sees other addresses. Gmail allows about 500 emails a day.

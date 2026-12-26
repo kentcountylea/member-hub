@@ -191,6 +191,9 @@ async function boot() {
     try { const c = JSON.parse(localStorage.getItem(HOME_CACHE) || "null"); if (c && c.uid === S.session.user?.id && Date.now() - c.at < 30 * 864e5) app.innerHTML = c.html; } catch {}
   }
   if (S.session) await loadMe();
+  // Arriving from an emailed voting link: this member is now verified for that vote.
+  if (S.session && voteId && /^[0-9a-f-]{8,40}$/i.test(voteId)) await api.voteLink.verify("poll", voteId).catch(() => {});
+  if (S.session && bvoteId && /^[0-9a-f-]{8,40}$/i.test(bvoteId)) await api.voteLink.verify("bvote", bvoteId).catch(() => {});
   if ((S.joinCode || S.wantRequest) && S.session) { S.joinCode = null; S.wantRequest = false; history.replaceState(null, "", location.pathname + location.hash); }
   // Arriving from an emailed voting link: open that vote.
   if (voteId && /^[0-9a-f-]{8,40}$/i.test(voteId)) history.replaceState(null, "", location.pathname + "#/votes/" + voteId);
@@ -1114,33 +1117,37 @@ function resultsText(p) {
   const pct = p.eligible ? Math.round(100 * p.turnout / p.eligible) : 0;
   return `Voting on "${p.title}" has closed. ${lead}\n\n${lines.join("\n")}\n\nBallots cast: ${total}\nTurnout: ${p.turnout} of ${p.eligible} members (${pct}%)\nVoting closed ${fmtDate(p.closed_early_at || p.closes_at)}.\n\nFull results are in the app under Votes. Ballots are secret: no one can see how any member voted.`;
 }
-// The "Get your voting link" step, shared by member votes and board votes.
-const voteLinkCard = () => html`<div class="card center" id="vl"><div style="font-size:42px">✉️</div><h2>Get your voting link</h2>
-      <p class="muted">For security, you vote from a one-time link we email you. That proves it's really you, even if someone else knows your password.</p>
-      <button class="btn btn-gold btn-block" id="sendLink">Email me my voting link</button>
-      <p class="small muted" style="margin-top:10px">The link works for 30 minutes and only for you. Don't forward it.</p></div>`;
-function wireVoteLink(root, id, param) {
-  const vl = $("#vl", root);
-  if (vl) {
-    const send = async btn => {
-      const email = await busy(btn, () => api.voteLink.request(id, appUrl() + param + encodeURIComponent(id)));
-      vl.innerHTML = rend(html`<div style="font-size:42px">📬</div><h2>Check your email</h2>
-        <p>We sent your voting link to <b>${maskEmail(email)}</b>.</p>
-        <p class="muted small">Open the email on this phone or computer and tap <b>Open my ballot</b>. The link works for 30 minutes. Can't find it? Check your spam or junk folder.</p>
-        ${isIOS() && isStandalone() ? html`<p class="muted small">On iPhone the link opens in Safari. That's fine: vote there.</p>` : ""}
-        ${DEMO ? html`<button class="btn btn-primary btn-block" id="demoOpen">Demo: open the emailed link</button>` : ""}
-        <button class="btn btn-ghost btn-block" id="resend" disabled style="margin-top:8px">Send a new link (wait 60s)</button>`);
-      const rb = $("#resend", vl); let n = 60;
-      const tick = setInterval(() => { n--; if (!rb.isConnected) return clearInterval(tick); if (n <= 0) { clearInterval(tick); rb.disabled = false; rb.textContent = "Send a new link"; } else rb.textContent = `Send a new link (wait ${n}s)`; }, 1000);
-      rb.onclick = () => send(rb).catch(() => {});
-      $("#demoOpen", vl)?.addEventListener("click", () => { api.voteLink.demoOpen(); toast("Voting link opened"); render(); });
-    };
-    $("#sendLink", vl).onclick = e => send(e.currentTarget).catch(() => {});
-  }
+// Emailed voting links. Pressing a vote button before the link was opened for this vote
+// sends a fresh link (so the newest email is on top) and shows "check your email".
+// After the link is opened, the member is verified for that vote with no time limit.
+const pendKey = (kind, id) => "pendingVote:" + kind + ":" + id;
+function rememberChoice(kind, id, i) { try { localStorage.setItem(pendKey(kind, id), String(i)); } catch {} }
+function recalledChoice(kind, id) { try { const v = localStorage.getItem(pendKey(kind, id)); return v === null ? null : +v; } catch { return null; } }
+function forgetChoice(kind, id) { try { localStorage.removeItem(pendKey(kind, id)); } catch {} }
+const linkNote = () => html`<p class="small muted center" style="margin:0 0 10px">✉️ When you vote, we email you a one-time link to confirm it's you. Open it, then press your choice again.</p>`;
+async function voteLinkPopup(kind, id) {
+  const param = kind === "poll" ? "?vote=" : "?bvote=";
+  let email = S.me?.email, note = "";
+  try { email = await api.voteLink.request(id, appUrl() + param + encodeURIComponent(id)); }
+  catch (e) { note = /after \d+ seconds|security purposes|rate limit/i.test(e.message || "") ? "We just sent one a moment ago. Use the newest email." : (e.message || "The email couldn't be sent. Try again in a minute."); }
+  modal(html`<div class="center"><div style="font-size:42px">📬</div><h2>Check your email for your voting link</h2>
+    <p>We sent it to <b>${maskEmail(email)}</b>.</p>
+    ${note ? html`<p class="small"><b>${note}</b></p>` : ""}
+    <p class="muted small">Open the newest email from KCSO FOPLC and tap <b>Open my ballot</b>, then press your choice again. The link works for 24 hours. Can't find it? Check your spam or junk folder.</p>
+    ${isIOS() && isStandalone() ? html`<p class="muted small">On iPhone the link may open in Safari. That's fine: vote there, or come back to the app afterwards.</p>` : ""}
+    ${DEMO ? html`<button class="btn btn-primary btn-block" id="demoOpen">Demo: open the emailed link</button>` : ""}
+    <button class="btn btn-ghost btn-block" id="resend" disabled style="margin-top:8px">Send it again (wait 60s)</button>
+    <button class="btn btn-ghost btn-block" data-close>Close</button></div>`, (m, close) => {
+    const rb = $("#resend", m); let n = 60;
+    const tick = setInterval(() => { n--; if (!rb.isConnected) return clearInterval(tick); if (n <= 0) { clearInterval(tick); rb.disabled = false; rb.textContent = "Send it again"; } else rb.textContent = `Send it again (wait ${n}s)`; }, 1000);
+    rb.onclick = () => { close(); voteLinkPopup(kind, id); };
+    $("#demoOpen", m)?.addEventListener("click", async () => { await api.voteLink.demoOpen(kind, id); close(); toast("Voting link opened"); render(); });
+  });
 }
 async function viewPoll(id) {
   const [polls, settings] = await Promise.all([api.polls.list(), api.ask.settings().catch(() => ({}))]);
-  const needLink = settings.vote_email_link === true && !api.voteLink.fresh();
+  const linkOn = settings.vote_email_link === true;
+  const needLink = linkOn && !(await api.voteLink.verified("poll", id).catch(() => false));
   const p = polls.find(x => x.id === id);
   if (!p) return { title: "Vote", back: true, body: html`<div class="empty">This vote wasn't found.</div>` };
   let body;
@@ -1162,13 +1169,11 @@ async function viewPoll(id) {
   } else if (p.my_receipt) {
     body = html`<div class="card center"><div style="font-size:42px">🗳️</div><h2>Your ballot is in</h2><p class="muted">Your vote was counted. Nobody can see how you voted. Results appear here when voting closes ${fmtDate(p.closes_at)}.</p>
       <p class="small muted">Your receipt</p><div class="receipt">${p.my_receipt}</div></div>`;
-  } else if (needLink) {
-    body = voteLinkCard();
   } else {
-    const until = api.voteLink.expiresAt();
-    body = html`${settings.vote_email_link === true && until ? html`<p class="small muted center">${I.check} Voting link verified · works until ${until.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</p>` : ""}
+    const pre = recalledChoice("poll", p.id);
+    body = html`${needLink ? linkNote() : linkOn ? html`<p class="small muted center">${I.check} Email verified. You can vote.</p>` : ""}
       <form class="card" id="vf"><h3>Your choice</h3>
-      ${p.options.map((o, i) => html`<label class="option"><input type="radio" name="opt" value="${i}" required> ${o}</label>`)}
+      ${p.options.map((o, i) => html`<label class="option ${pre === i && !needLink ? "sel" : ""}"><input type="radio" name="opt" value="${i}" required ${pre === i && !needLink ? "checked" : ""}> ${o}</label>`)}
       <div class="secret-seal">${I.lock}<div>Your choice is added to the count anonymously. Once you submit, it can't be changed.</div></div>
       <button class="btn btn-gold btn-block">Submit secret ballot</button></form>`;
   }
@@ -1186,14 +1191,14 @@ async function viewPoll(id) {
     mount(root) {
       $("#postRes", root)?.addEventListener("click", () => newAnnouncement({ heading: "Post vote results", title: resTitle, body: resultsText(p) }));
       $$(".option input", root).forEach(r => r.onchange = () => $$(".option", root).forEach(o => o.classList.toggle("sel", o.contains(r) ? r.checked : false)));
-      wireVoteLink(root, p.id, "?vote=");
       const vf = $("#vf", root);
       if (vf) vf.onsubmit = async e => {
         e.preventDefault(); const sel = vf.querySelector("input:checked"); if (!sel) return;
+        if (needLink) { rememberChoice("poll", p.id, +sel.value); return busy(e.submitter, () => voteLinkPopup("poll", p.id)); }
         const choice = p.options[+sel.value];
         if (!await confirmBox("Submit your ballot?", `You are voting: “${choice}”. This can't be changed after you submit.`, "Submit ballot")) return;
         const r = await busy(e.submitter, () => api.polls.vote(p.id, +sel.value)).catch(err => { if (/voting link/.test(err.message)) render(); throw err; });
-        api.push.notify("vote_receipt", p.id).catch(() => {});
+        forgetChoice("poll", p.id); api.push.notify("vote_receipt", p.id).catch(() => {});
         toast("Ballot recorded · receipt " + r.receipt + ". A confirmation is on its way to " + maskEmail(S.me.email) + ".", 5000); render();
       };
       $("#who", root)?.addEventListener("click", async () => {
@@ -1875,7 +1880,7 @@ function viewAbout() {
         <li>Results are hidden from everyone, including the board and administrators, until voting closes. That prevents early influence.</li>
         <li>Once a vote is published, its wording and choices can't be edited. Votes with ballots can't be deleted. Every admin action is recorded in a permanent audit log.</li>
         <li>You get a receipt code to confirm your ballot was counted.</li>
-        <li>To vote, you open a one-time link sent to the email on your account. That proves it's really you and not someone who learned your password. The link works for 30 minutes.</li>
+        <li>To vote, you open a one-time link sent to the email on your account. That proves it's really you and not someone who learned your password. The link works for 24 hours.</li>
       </ol></div>
       <div class="card"><h2>${I.lock} Your privacy</h2>
       <ul style="padding-left:20px;margin:0">
@@ -3380,7 +3385,7 @@ async function viewAdmin() {
         ${tile("#/admin/push", I.bell, "Notifications setup", C.vapidPublicKey ? "Configured" : "Not set up yet")}
       </div>
       <div class="card"><label class="row" style="gap:12px;align-items:flex-start;margin:0"><input type="checkbox" id="vel" ${settings.vote_email_link === true ? "checked" : ""} style="width:auto;margin-top:4px">
-        <div class="grow"><b>Require an emailed link to vote</b><div class="small muted">For member votes and board votes. Everyone gets a one-time link by email and votes within 30 minutes. Turn on only after email setup (guide Step 8) is done. Turn off for everyone at once if email has an outage during a vote.</div></div></label>
+        <div class="grow"><b>Require an emailed link to vote</b><div class="small muted">For member votes and board votes. When someone presses a vote button, they get a one-time link by email and vote after opening it (the link works 24 hours). Turn on only after email setup (guide Step 8) is done. Turn off for everyone at once if email has an outage during a vote.</div></div></label>
         <button class="btn btn-sm btn-ghost" id="mailTest" style="margin-top:10px">✉️ Send me a test email</button>
         <div class="hint">Vote announcements and vote confirmations come from the union Gmail. Send a test before each vote.</div></div>
       <p class="small muted">Announcements are posted from the Home tab. Board-member messages are in the Ask Board tab.</p>`,
@@ -3497,7 +3502,8 @@ async function viewBoardVote(id) {
   const t = bvTally(v), mine = (v.ballots || []).find(b => b.user_id === S.me.id), total = (v.ballots || []).length;
   const open = v.status === "open", canClose = open && (v.created_by === S.me.id || isAdmin());
   const settings = open ? await api.ask.settings().catch(() => ({})) : {};
-  const needLink = open && settings.vote_email_link === true && !api.voteLink.fresh();
+  const needLink = open && settings.vote_email_link === true && !(await api.voteLink.verified("bvote", id).catch(() => false));
+  const pre = needLink ? null : recalledChoice("bvote", id);
   return {
     title: "Board vote", back: true,
     body: html`<div class="card">
@@ -3506,23 +3512,23 @@ async function viewBoardVote(id) {
         ${v.description ? html`<p style="white-space:pre-wrap">${v.description}</p>` : ""}
         <p class="small muted" style="margin:0">Started by ${nameOf(v.created_by)} · ${fmtDate(v.created_at)}<br>${open ? html`Closes ${fmtDate(v.closes_at)}, or sooner if one choice gets a majority` : html`Closed ${fmtDate(v.closed_at)}: ${BV_REASON[v.close_reason] || v.close_reason}`}</p></div>
       ${open ? "" : html`<div class="card bv-result"><div class="small muted">RESULT</div><div class="bv-result-big">${v.result}</div><div class="small muted">${t.map(x => `${x.who.length} ${x.o}`).join(" · ")}${v.eligible ? ` · ${v.eligible} on the board` : ""}</div></div>`}
-      ${needLink ? voteLinkCard() : ""}
-      <div class="card"><h2 style="margin-top:0">${open ? (needLink ? "Votes so far" : "Your vote") : "How the board voted"}</h2>
+      <div class="card"><h2 style="margin-top:0">${open ? "Your vote" : "How the board voted"}</h2>
+        ${open && needLink ? linkNote() : open && settings.vote_email_link === true ? html`<p class="small muted" style="margin:0 0 8px">${I.check} Email verified. ${pre !== null && !mine ? html`You picked <b>${v.options[pre]}</b>: press it again to vote.` : "You can vote."}</p>` : ""}
         ${t.map(x => html`<div class="bv-row ${mine?.choice === x.i ? "mine" : ""}">
-          ${open && !needLink ? html`<button class="btn ${mine?.choice === x.i ? "btn-primary" : "btn-ghost"} bv-pick" data-c="${x.i}">${mine?.choice === x.i ? "✓ " : ""}${x.o}</button>` : html`<b class="bv-lbl">${mine?.choice === x.i ? "✓ " : ""}${x.o}</b>`}
+          ${open ? html`<button class="btn ${mine?.choice === x.i ? "btn-primary" : pre === x.i ? "btn-gold" : "btn-ghost"} bv-pick" data-c="${x.i}">${mine?.choice === x.i ? "✓ " : ""}${x.o}</button>` : html`<b class="bv-lbl">${x.o}</b>`}
           <div class="bv-bar"><span style="width:${total ? Math.round(x.who.length / total * 100) : 0}%"></span></div><b class="bv-n">${x.who.length}</b>
           ${x.who.length ? html`<div class="bv-names small muted">${x.who.map(b => nameOf(b.user_id)).join(", ")}</div>` : ""}</div>`)}
-        ${open ? html`<p class="small muted" style="margin:8px 0 0">${needLink ? "Open your emailed voting link to vote." : mine ? "You can change your vote until it closes." : "Tap a choice to vote."} Recorded vote: the board sees how each member voted. A confirmation is emailed to you each time you vote.</p>` : ""}</div>
+        ${open ? html`<p class="small muted" style="margin:8px 0 0">${mine ? "You can change your vote until it closes." : "Tap a choice to vote."} Recorded vote: the board sees how each member voted. A confirmation is emailed to you each time you vote.</p>` : ""}</div>
       ${canClose ? html`<button class="btn btn-ghost btn-block" id="bvClose">Close this vote now</button>` : ""}
       ${!open ? html`<div class="card"><h2 style="margin-top:0">Members</h2>
         ${v.shared_at ? html`<p class="small">${I.check} Shared with members on ${fmtDay(v.shared_at)}. They see the question, result and totals under <b>More → Board decisions</b>, never who voted how.</p>
           <div class="btn-row"><button class="btn btn-sm btn-ghost" id="bvAnn">Also post an announcement</button><button class="btn btn-sm btn-ghost" id="bvUnshare">Stop sharing</button></div>`
         : html`<p class="small muted">Share the result so members can see what the board decided between meetings. They see the question, result and totals, not who voted how.</p><button class="btn btn-primary btn-block" id="bvShare">Share with members</button>`}</div>` : ""}`,
     mount(root) {
-      wireVoteLink(root, id, "?bvote=");
       $$("[data-c]", root).forEach(b => b.onclick = () => busy(b, async () => {
+        if (needLink) { rememberChoice("bvote", id, +b.dataset.c); return voteLinkPopup("bvote", id); }
         const closed = await api.bvotes.cast(id, +b.dataset.c).catch(err => { if (/voting link/.test(err.message)) render(); throw err; });
-        api.push.notify("board_vote_receipt", id).catch(() => {});
+        forgetChoice("bvote", id); api.push.notify("board_vote_receipt", id).catch(() => {});
         if (closed) { api.push.notify("board_vote_result", id).catch(() => {}); toast("Vote recorded. That decided it, so the vote is closed. A confirmation is on its way to " + maskEmail(S.me.email) + ".", 5000); } else toast("Vote recorded. A confirmation is on its way to " + maskEmail(S.me.email) + ".", 5000);
         render();
       }).catch(err => toast(err.message)));
@@ -3701,7 +3707,7 @@ async function viewAdminMembers() {
             const n = await api.admin.signOutMember(m.id); close(); toast(`Signed out of ${n} session${n === 1 ? "" : "s"}`);
           });
           $("#mrs", md)?.addEventListener("click", async () => {
-            if (!await confirmBox(`Send ${m.full_name} a password reset email?`, `A link to set a new password goes to ${m.email}. It works for 30 minutes. Their current password keeps working until they change it.`, "Send email")) return;
+            if (!await confirmBox(`Send ${m.full_name} a password reset email?`, `A link to set a new password goes to ${m.email}. It works for 24 hours. Their current password keeps working until they change it.`, "Send email")) return;
             try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent"); } catch (e) { toast(e.message); }
           });
           $("#mdel", md)?.addEventListener("click", () => { close(); deleteMemberDialog(m); });
