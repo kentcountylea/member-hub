@@ -3762,6 +3762,18 @@ function secMember(u) {
 //  ADMIN
 // =====================================================================
 const adminOnly = title => ({ title, back: true, body: html`<div class="err">Administrators only.</div>` });
+// Nicknames, so "Mike" also finds Michael and "Bob" finds Robert. Same list the database uses for dues matching.
+const NICKNAMES = (() => {
+  const m = new Map(), add = (a, b) => { if (!m.has(a)) m.set(a, new Set()); m.get(a).add(b); };
+  "abigail:abby|alan:al|albert:al,bert|alexander:al,alex,xander|alexandra:alex,lexi,sandra|allen:al|amanda:mandy|andrew:andy,drew|angela:angie|anthony:tony|benjamin:ben,benny|bradley:brad|cameron:cam|catherine:cat,cathy,kate,katie|charles:charlie,chas,chuck|christian:chris|christina:chris,christy,tina|christine:chris,christy,tina|christopher:chris,kit,topher|cynthia:cindy|daniel:dan,danny|danielle:dani|david:dave,davey|deborah:deb,debbie|dominic:dom|donald:don,donnie|dorothy:dot,dottie|douglas:doug|edward:ed,eddie,ned,ted|elizabeth:beth,betty,eliza,liz,lizzie|eugene:gene|frances:fran|francis:fran,frank|franklin:frank|frederick:fred,freddie|gabriel:gabe|geoffrey:jeff|gerald:gerry,jerry|gregory:greg|gwendolyn:gwen|harold:hal,harry|henry:hank,harry|isabel:izzy|isabella:bella,izzy|jacob:jake|jacqueline:jackie|james:jamie,jim,jimmy|jeffrey:jeff|jennifer:jen,jenny|jeremiah:jerry|jeremy:jerry|jerome:jerry|jessica:jess,jessie|joanna:jo|joanne:jo|john:jack,johnny,jon|johnathan:john,johnny,jon|jonathan:john,johnny,jon,jonny|joseph:joe,joey|josephine:jo,josie|joshua:josh|judith:judy|katherine:kat,kate,kathy,katie|kathryn:kat,kate,kathy,katie|kenneth:ken,kenny|kimberly:kim|kristen:kris|kristopher:kris|lawrence:larry|leonard:len,lenny,leo|margaret:maggie,meg,peggy|mathew:matt|matthew:matt,matty|maximilian:max|maxwell:max|melissa:mel,missy|michael:mick,mickey,mike,mikey|mitchell:mitch|nathan:nate|nathaniel:nat,nate|nicholas:nic,nick,nicky|nicole:nicki,nikki|pamela:pam|patricia:pat,patty,tricia,trish|patrick:pat,patty|peter:pete|philip:phil|phillip:phil|randall:randy|raymond:ray|rebecca:becca,becky|richard:dick,rich,richie,rick,ricky|robert:bert,bob,bobby,rob,robbie|ronald:ron,ronnie|ronda:ronnie|russell:russ|samantha:sam,sammy|samuel:sam,sammy|sandra:sandy|stephanie:steph|stephen:steve,stevie|steven:steve,stevie|susan:sue,susie|terence:terry|teresa:terry,tess|terrence:terry|theodore:ted,teddy,theo|theresa:terry,tess|thomas:tom,tommy|timothy:tim,timmy|valerie:val|veronica:ronnie|victoria:tori,vicky|vincent:vince,vinny|walter:walt|william:bill,billy,liam,will,willie|zachary:zach,zack".split("|").forEach(g => { const [formal, nicks] = g.split(":"); nicks.split(",").forEach(n => { add(formal, n); add(n, formal); }); });
+  return m;
+})();
+// Does every typed word appear in the text, either as typed or as a matching nickname or formal name?
+function nameMatch(text, words) {
+  const t = text.toLowerCase(), tw = new Set(t.split(/[^a-z0-9@.'-]+/));
+  return words.every(w => t.includes(w) || [...(NICKNAMES.get(w) || [])].some(n => tw.has(n)));
+}
+
 // Admin: one plain page for every board member. Tools show by level: Setup, posts and the
 // not-joined list are for administrators only.
 async function viewAdmin() {
@@ -3810,7 +3822,7 @@ async function viewAdmin() {
       $("#fm", root).oninput = e => {
         const q = e.target.value.trim().toLowerCase();
         const words = q.split(/[\s,]+/).filter(Boolean);   // any order: "Smith John" and "Smith, John" find John Smith
-        const hits = q ? people.filter(p => { const f = p.find.toLowerCase(); return words.every(w => f.includes(w)); }) : [];
+        const hits = q ? people.filter(p => nameMatch(p.find, words)) : [];
         box.innerHTML = rend(q ? (hits.length ? html`${hits.slice(0, 25).map(p => html`<a class="item" href="${p.href}"><div class="grow"><b>${p.name}</b><div class="small muted">${p.sub}</div></div>${I.chev}</a>`)}${hits.length > 25 ? html`<p class="small muted">${hits.length - 25} more. Type more of the name.</p>` : ""}`
           : html`<p class="muted" style="margin:6px 0 0">No one matches "${e.target.value.trim()}".</p>`) : "");
         $("#fmh", root).hidden = !!q;
@@ -4090,7 +4102,7 @@ async function viewRoster() {
   if (!(rosterFilter === "dues" && offDues) && !(rosterFilter === "noemail" && noEmail)) rosterFilter = "not";
   const REVIEW = { keep: ["b-open", "Kept: member"], quit: ["b-closed", "Quit"], retired: ["b-closed", "Retired"], unknown: ["b-pending", "Status unknown"] };
   const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "noemail" ? !r.joined_id && !(r.email || "").trim() : rosterFilter === "not" ? !r.joined_id : r.joined_id))
-    && (!q || [r.full_name, r.email, r.unit].join(" ").toLowerCase().includes(q)));
+    && (!q || nameMatch([r.full_name, r.email, r.unit].join(" "), q.split(/[\s,]+/).filter(Boolean))));
   const pct = all.length ? Math.round(joined / all.length * 100) : 0;
   return {
     title: "Members", back: true,
@@ -4147,9 +4159,9 @@ async function viewAdminMembers() {
   const duesOf = m => dues?.loaded ? dues.accounts?.[m.id] : null;
   const notFound = members.filter(m => m.active && duesOf(m)?.status === "not_found");
   const q = memberQuery.toLowerCase();
-  const list = members.filter(m => !q || [m.full_name, m.preferred_name, m.email, m.badge_number, m.title].join(" ").toLowerCase().includes(q));
+  const list = members.filter(m => !q || nameMatch([m.full_name, m.preferred_name, m.email, m.badge_number, m.title].join(" "), q.split(/[\s,]+/).filter(Boolean)));
   const pending = invites.filter(i => !i.used_by && !i.revoked && (!i.expires_at || new Date(i.expires_at) > new Date()) && i.full_name
-    && (!q || [i.full_name, i.badge_number, i.email].join(" ").toLowerCase().includes(q)));
+    && (!q || nameMatch([i.full_name, i.badge_number, i.email].join(" "), q.split(/[\s,]+/).filter(Boolean))));
   return {
     title: "Members", back: true,
     body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), check <b>Verified member</b> on their page.</div></div>` : ""}
