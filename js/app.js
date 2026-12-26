@@ -3408,13 +3408,13 @@ function duesScript(key) {
 const URL = ${JSON.stringify(C.supabaseUrl + "/rest/v1/rpc/dues_import")};
 const ANON = ${JSON.stringify(C.supabaseAnonKey)};
 const KEY = ${JSON.stringify(key)};
-const SEARCH = 'subject:"${DUES_SUBJECT}" has:attachment -label:"Dues loaded"';
+const SEARCH = 'subject:(KCECO KCLEA Union Dues) has:attachment -label:"Dues loaded"';
 const UNITS = { EKLEA: "Law enforcement", ECECO: "Dispatch" };
 
-// Run this once. It checks now, then every hour.
+// Run this once. It checks now, then every morning at about 6 AM.
 function setup() {
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger("checkDues").timeBased().everyHours(1).create();
+  ScriptApp.newTrigger("checkDues").timeBased().everyDays(1).atHour(6).create();
   checkDues();
 }
 
@@ -3426,7 +3426,8 @@ function checkDues() {
   messages.sort((a, b) => a.m.getDate() - b.m.getDate());   // oldest first
   const done = {};
   messages.forEach(({ m, t }) => {
-    const files = m.getAttachments().filter(a => /\\.csv$/i.test(a.getName()) && /EKLEA|ECECO/i.test(a.getName()));
+    // File names vary ("EKLEA…", "KCLEA Union Dues…", "KCLEA ECO…"): take every dues CSV; the unit comes from the plan code inside.
+    const files = m.getAttachments().filter(a => /\\.csv$/i.test(a.getName()) && /dues/i.test(a.getName()));
     if (files.length) send(m, files);
     done[t.getId()] = t;
   });
@@ -3482,7 +3483,7 @@ async function mountDuesImportCard(box) {
     ${pend ? html`<div class="card callout" style="margin:8px 0"><b>A new list is waiting for your approval</b>
         <div class="small" style="margin:4px 0 8px">Pay period ending ${fmtDay(pend.pay_period)}, ${pend.total} people. It wasn't loaded because ${pend.reason}.</div>
         <div class="btn-row"><button class="btn btn-sm btn-primary" id="dpOk">Load it</button><button class="btn btn-sm btn-ghost" id="dpNo">Discard</button></div></div>` : ""}
-    ${st.on ? html`<p class="small"><span class="badge b-open">On</span> The script in the union Gmail checks every hour for "${DUES_SUBJECT}" emails.${st.last_used_at ? html` Last check-in ${fmtDate(st.last_used_at)}.` : html` <b>It hasn't run yet.</b> Open it in Google and run <b>setup</b>.`}
+    ${st.on ? html`<p class="small"><span class="badge b-open">On</span> The script in the union Gmail checks every morning for "${DUES_SUBJECT}" emails.${st.last_used_at ? html` Last check-in ${fmtDate(st.last_used_at)}.` : html` <b>It hasn't run yet.</b> Open it in Google and run <b>setup</b>.`}
         ${last ? html`<br>Last result: <b>${{ loaded: "loaded", approved: "approved and loaded", rejected: "couldn't load" }[last.status] || last.status}</b>${last.pay_period ? ` (${fmtDay(last.pay_period)})` : ""} ${fmtDate(last.at)}.` : ""}</p>`
       : html`<p class="small">Forward the County's "${DUES_SUBJECT}" emails to ${C.unionGoogle || "the union Gmail"}. A script there loads each new list, keeps your Keep/Quit/Retired decisions, and emails administrators what changed. A list that looks wrong waits here for approval.</p>`}
     <button type="button" class="btn ${st.on ? "btn-ghost" : "btn-primary"} btn-block" id="diSetup">${st.on ? "Set up again (new key)" : "Set up automatic loading"}</button>
@@ -3505,7 +3506,7 @@ async function mountDuesImportCard(box) {
         <li>Google asks for permission: <b>Review permissions</b> → choose ${C.unionGoogle || "the union account"} → <b>Advanced → Go to Member Hub dues</b> → <b>Allow</b>. It asks to read and label email and to send email: it only reads "${DUES_SUBJECT}" emails, and only emails administrators a summary.</li>
         <li>Within a minute, administrators get a summary email if a newer dues list was waiting. Older emails are only labeled "Dues loaded".</li>
       </ol>
-      <p class="hint">After that it checks every hour. Forward the County's dues emails to ${C.unionGoogle || "the union Gmail"} (a Gmail filter can do it). <b>Keep the script private:</b> it can change who is a member. This key is shown only now.</p>
+      <p class="hint">After that it checks every morning at about 6 AM. Forward the County's dues emails to ${C.unionGoogle || "the union Gmail"} (a Gmail filter can do it). <b>Keep the script private:</b> it can change who is a member. This key is shown only now.</p>
       <textarea readonly rows="6" style="width:100%;font-family:monospace;font-size:11px" id="diCode">${code}</textarea>
       <button class="btn btn-primary btn-block" id="diCopy" style="margin-top:8px">Copy the script</button>
       <button class="btn btn-ghost btn-block" data-close>Done</button>`, m => {
