@@ -3691,7 +3691,7 @@ begin
   if public.election_state(e) not in ('nominating', 'confirming') then raise exception 'The nominee list is locked once voting opens.'; end if;
   if not exists (select 1 from public.profiles where id = p_user and active) then raise exception 'Pick an active member.'; end if;
   if p_status <> 'declined' and not public.dues_eligible(p_user) then
-    raise exception '% isn''t on the current dues list (By-Law 10: members in good standing). An administrator can mark them verified under Members.', (select full_name from public.profiles where id = p_user);
+    raise exception '% isn''t on the current dues list (By-Law 10: members in good standing). An administrator can set their membership status to Keep on their page.', (select full_name from public.profiles where id = p_user);
   end if;
   if p_status = 'accepted' then
     -- By-Law 10, Sec. 2: a member may not be nominated for more than one Executive Board position.
@@ -3990,30 +3990,8 @@ begin
 end $$;
 revoke all on function public.dues_sync_internal() from public, anon, authenticated;
 
--- Administrators: dues status of every app account, and the override.
-create or replace function public.dues_account_status() returns jsonb
-language sql stable security definer set search_path = public as $$
-  select case when not public.is_admin() then null else jsonb_build_object(
-    'pay_period', (select max(pay_period) from public.dues_list),
-    'loaded', exists (select 1 from public.dues_list),
-    'accounts', (select coalesce(jsonb_object_agg(p.id, jsonb_build_object(
-        'status', case when d.employee_id is not null then (case when coalesce(d.amount, 0) > 0 then 'paying' else 'zero' end)
-                       when p.role in ('board', 'admin') then 'board' when p.dues_override then 'verified' else 'not_found' end,
-        'unit', d.unit, 'override', p.dues_override)), '{}'::jsonb)
-      from public.profiles p left join public.dues_list d on d.employee_id = p.dues_employee_id)) end
-$$;
-revoke all on function public.dues_account_status() from public, anon;
-grant execute on function public.dues_account_status() to authenticated;
-
-create or replace function public.dues_set_override(p_user uuid, p_on boolean) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  if not public.is_admin() then raise exception 'Administrators only.'; end if;
-  update public.profiles set dues_override = p_on where id = p_user;
-  perform public.log_action('dues.override', jsonb_build_object('member', (select full_name from public.profiles where id = p_user), 'on', p_on));
-end $$;
-revoke all on function public.dues_set_override(uuid, boolean) from public, anon;
-grant execute on function public.dues_set_override(uuid, boolean) to authenticated;
+-- Administrators: dues status of every app account: see section 43. The old Verified checkbox is gone.
+drop function if exists public.dues_set_override(uuid, boolean);
 
 -- Write-in suggestions come from the dues list (current members) once one is loaded.
 create or replace function public.writein_suggest(p_poll uuid, p_q text) returns jsonb
@@ -4082,16 +4060,36 @@ create table if not exists public.dues_exceptions (
 );
 alter table public.dues_exceptions enable row level security;
 -- No policies: read only through the functions below.
+alter table public.dues_exceptions add column if not exists note text;
+alter table public.dues_exceptions add column if not exists decided_by uuid references public.profiles(id) on delete set null;
+
+-- Does this name go with a saved decision's name? Nicknames count both ways.
+create or replace function public.name_alike(p_full text, p_pref text, p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select split_part(p_key, '|', 2) = split_part(public.name_key(p_full), '|', 2)
+     and (split_part(p_key, '|', 1) in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref))
+          or exists (select 1 from public.name_nicknames n
+                      where (n.formal = split_part(p_key, '|', 1) and n.nick in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))
+                         or (n.nick = split_part(p_key, '|', 1) and n.formal in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))))
+$$;
+revoke all on function public.name_alike(text, text, text) from public, anon, authenticated;
+
+-- "Verified member" used to be a separate checkbox on the account. It is now Keep, so there is one status.
+-- Runs once per verified account: after this no account has the old mark.
+delete from public.dues_exceptions x using public.profiles p
+ where p.dues_override and public.name_alike(p.full_name, p.preferred_name, x.name_key);
+insert into public.dues_exceptions(name_key, full_name, status, note)
+select distinct on (public.name_key(p.full_name)) public.name_key(p.full_name), p.full_name, 'keep', 'Verified by an administrator earlier'
+  from public.profiles p where p.dues_override and coalesce(trim(p.full_name), '') <> ''
+on conflict (name_key) do update set status = 'keep', note = excluded.note, decided_at = now();
+update public.profiles set dues_override = false where dues_override;
 
 -- The board's decision for a name, nicknames included ("Bob" finds Robert).
 create or replace function public.dues_exception_for(p_full text, p_pref text default null) returns text
 language sql stable security definer set search_path = public as $$
   select x.status from public.dues_exceptions x
-   where split_part(x.name_key, '|', 2) = split_part(public.name_key(p_full), '|', 2)
-     and (split_part(x.name_key, '|', 1) in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref))
-          or exists (select 1 from public.name_nicknames n
-                      where (n.formal = split_part(x.name_key, '|', 1) and n.nick in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))
-                         or (n.nick = split_part(x.name_key, '|', 1) and n.formal in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))))
+   where public.name_alike(p_full, p_pref, x.name_key)
+   order by x.name_key = public.name_key(p_full) desc, x.decided_at desc   -- the exact name first
    limit 1
 $$;
 revoke all on function public.dues_exception_for(text, text) from public, anon, authenticated;
@@ -4099,13 +4097,13 @@ revoke all on function public.dues_exception_for(text, text) from public, anon, 
 -- Good standing also counts anyone the board marked Keep.
 create or replace function public.dues_eligible(p_user uuid) returns boolean
 language sql stable security definer set search_path = public as $$
-  -- Quit or Retired overrides the dues list (the County file can lag); an admin's Verified still wins.
-  select exists (select 1 from public.profiles p where p.id = p_user and p.active and (
-      p.role in ('board', 'admin') or p.dues_override
-      or (coalesce(public.dues_exception_for(p.full_name, p.preferred_name), '') not in ('quit', 'retired') and (
-            not exists (select 1 from public.dues_list)
+  -- Quit or Retired always wins, even over the dues list (the County file can lag) or a board seat.
+  select exists (select 1 from public.profiles p where p.id = p_user and p.active
+      and coalesce(public.dues_exception_for(p.full_name, p.preferred_name), '') not in ('quit', 'retired')
+      and (p.role in ('board', 'admin')
+            or not exists (select 1 from public.dues_list)
             or exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id)
-            or public.dues_exception_for(p.full_name, p.preferred_name) = 'keep'))))
+            or public.dues_exception_for(p.full_name, p.preferred_name) = 'keep'))
 $$;
 revoke all on function public.dues_eligible(uuid) from public, anon, authenticated;
 
@@ -4583,3 +4581,85 @@ create trigger zz_set_job_on_signup after insert on auth.users
 update public.member_roster set job = 'Dispatch' where job is null and unit = 'Dispatch';
 update public.profiles p set job = 'Dispatch'
  where p.job is null and exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id and d.unit = 'Dispatch');
+
+-- ---------------------------------------------------------------------
+-- 43. MEMBERSHIP STATUS: Keep, Quit, Retired or Unknown, set on a person's page
+--     One status per person, joined or not, on top of the dues list.
+--     Administrators only. Every change is in the audit log.
+-- ---------------------------------------------------------------------
+-- Dues status of every app account.
+create or replace function public.dues_account_status() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_admin() then null else jsonb_build_object(
+    'pay_period', (select max(pay_period) from public.dues_list),
+    'loaded', exists (select 1 from public.dues_list),
+    'accounts', (select coalesce(jsonb_object_agg(p.id, jsonb_build_object(
+        'status', case when x.decision in ('quit', 'retired') then x.decision
+                       when d.employee_id is not null then (case when coalesce(d.amount, 0) > 0 then 'paying' else 'zero' end)
+                       when p.role in ('board', 'admin') then 'board' when x.decision = 'keep' then 'keep' else 'not_found' end,
+        'unit', d.unit)), '{}'::jsonb)
+      from public.profiles p left join public.dues_list d on d.employee_id = p.dues_employee_id
+      cross join lateral (select public.dues_exception_for(p.full_name, p.preferred_name) decision) x)) end
+$$;
+revoke all on function public.dues_account_status() from public, anon;
+grant execute on function public.dues_account_status() to authenticated;
+
+-- Every name one person goes by: app account, contact list and dues list. Give the account or the contact-list entry.
+create or replace function public.member_status_names(p_user uuid, p_roster bigint) returns table (full_name text, pref text)
+language sql stable security definer set search_path = public as $$
+  with r as (select * from public.member_roster where id = coalesce(p_roster, public.roster_for_profile(p_user))),
+  n as (
+    select p.full_name, p.preferred_name pref from public.profiles p where p.id = p_user
+    union select r.full_name, null from r
+    union select d.first_name || ' ' || d.last_name, null from public.dues_list d
+     where d.employee_id = coalesce((select p.dues_employee_id from public.profiles p where p.id = p_user), (select r.employee_id from r)))
+  select n.full_name, n.pref from n where coalesce(trim(n.full_name), '') <> ''
+$$;
+revoke all on function public.member_status_names(uuid, bigint) from public, anon, authenticated;
+
+-- The status, who set it and when, and anyone else it would also apply to (decisions go by name).
+create or replace function public.member_status(p_user uuid, p_roster bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare x public.dues_exceptions; v_r bigint := coalesce(p_roster, public.roster_for_profile(p_user)); v_same jsonb;
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  select e.* into x from public.dues_exceptions e
+   where exists (select 1 from public.member_status_names(p_user, p_roster) n where public.name_alike(n.full_name, n.pref, e.name_key))
+   order by exists (select 1 from public.member_status_names(p_user, p_roster) n where public.name_key(n.full_name) = e.name_key) desc, e.decided_at desc limit 1;
+  select coalesce(jsonb_agg(distinct o.full_name), '[]'::jsonb) into v_same from (
+      select r.full_name, null::text pref from public.member_roster r
+       where r.id is distinct from v_r and (p_user is null or public.roster_for_profile(p_user) is distinct from r.id)
+      union all
+      select p.full_name, p.preferred_name from public.profiles p
+       where p.id is distinct from p_user and (v_r is null or public.roster_for_profile(p.id) is distinct from v_r)) o
+   where exists (select 1 from public.member_status_names(p_user, p_roster) n where public.name_alike(o.full_name, o.pref, public.name_key(n.full_name)));
+  return jsonb_build_object('status', x.status, 'note', x.note, 'at', x.decided_at,
+    'by', (select p.full_name from public.profiles p where p.id = x.decided_by), 'same_name', v_same);
+end $$;
+revoke all on function public.member_status(uuid, bigint) from public, anon;
+grant execute on function public.member_status(uuid, bigint) to authenticated;
+
+-- Set it. Blank = no decision: the dues list decides.
+create or replace function public.member_set_status(p_user uuid, p_roster bigint, p_status text, p_note text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_new text := nullif(trim(coalesce(p_status, '')), ''); v_note text := nullif(left(trim(coalesce(p_note, '')), 300), ''); v_old text; v_name text;
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  if v_new is not null and v_new not in ('keep', 'quit', 'retired', 'unknown') then raise exception 'Pick a status from the list.'; end if;
+  if (p_user is null) = (p_roster is null) then raise exception 'Pick one person.'; end if;
+  v_name := case when p_user is not null then (select full_name from public.profiles where id = p_user)
+                 else (select full_name from public.member_roster where id = p_roster) end;
+  if coalesce(trim(v_name), '') = '' then raise exception 'Member not found.'; end if;
+  v_old := public.member_status(p_user, p_roster)->>'status';
+  delete from public.dues_exceptions e
+   where exists (select 1 from public.member_status_names(p_user, p_roster) n where public.name_alike(n.full_name, n.pref, e.name_key));
+  if v_new is not null then
+    insert into public.dues_exceptions(name_key, full_name, status, note, decided_by)
+    select distinct on (public.name_key(n.full_name)) public.name_key(n.full_name), n.full_name, v_new, v_note, auth.uid()
+      from public.member_status_names(p_user, p_roster) n;
+  end if;
+  perform public.log_action('member.status', jsonb_strip_nulls(jsonb_build_object('member', v_name,
+    'status', coalesce(v_old, 'dues list') || ' → ' || coalesce(v_new, 'dues list'), 'note', v_note)));
+end $$;
+revoke all on function public.member_set_status(uuid, bigint, text, text) from public, anon;
+grant execute on function public.member_set_status(uuid, bigint, text, text) to authenticated;

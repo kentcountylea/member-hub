@@ -536,7 +536,7 @@ export const api = {
       { id: 4, full_name: "Jesse Kline", email: "jkline@example.com", phone: null, unit: "Dispatch", invite_code: "DEMO-ROST-0004", invited_at: hrs(-30) }]; return db.roster; },
     async list() {
       need(isAdmin(), "Administrators only.");
-      return wait(this._d().map(r => { const p = db.profiles.find(x => x.email === r.email || x.full_name === r.full_name); return { ...r, joined_id: p?.id || null, joined_at: p?.created_at || null }; }));
+      return wait(this._d().map(r => { const p = db.profiles.find(x => x.email === r.email || x.full_name === r.full_name); return { ...r, review: (db.memberStatus || {})[r.full_name]?.status || null, joined_id: p?.id || null, joined_at: p?.created_at || null }; }));
     },
     async invite(id) { const r = this._d().find(x => x.id === id); r.invite_code ||= "DEMO-" + String(1000 + id); r.invited_at = now(); save(); return wait(r.invite_code); },
     async setContact(id, email, phone) { const r = this._d().find(x => x.id === id); email = (email || "").trim() || null;
@@ -714,7 +714,11 @@ export const api = {
 
   dues: {
     async status() { return wait({ loaded: false, pay_period: null, accounts: {} }); },
-    async setOverride() { return wait(); }
+    _name(who) { return (who.user ? db.profiles.find(p => p.id === who.user) : api.roster._d().find(r => r.id === who.roster)).full_name; },
+    async memberStatus(who) { need(isAdmin(), "Administrators only."); return wait({ status: null, note: null, at: null, by: null, same_name: [], ...(db.memberStatus || {})[this._name(who)] }); },
+    async setMemberStatus(who, status, note) { need(isAdmin(), "Administrators only."); const n = this._name(who); db.memberStatus ||= {};
+      if (status) db.memberStatus[n] = { status, note: note || null, at: now(), by: db.profiles.find(p => p.id === db.me).full_name }; else delete db.memberStatus[n];
+      save(); return wait(); }
   },
   duesImport: {
     async status() { return wait(db.duesImport || { on: false, current_period: "2026-12-06", current_total: 277, last: null, pending: null }); },

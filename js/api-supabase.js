@@ -302,7 +302,9 @@ export const api = {
   },
   dues: {
     async status() { return check(await sb.rpc("dues_account_status")); },
-    async setOverride(id, on) { check(await sb.rpc("dues_set_override", { p_user: id, p_on: on })); }
+    // Membership status of one person: { user } for an app account, { roster } for someone who hasn't joined.
+    async memberStatus(who) { return check(await sb.rpc("member_status", { p_user: who.user || null, p_roster: who.roster || null })); },
+    async setMemberStatus(who, status, note) { check(await sb.rpc("member_set_status", { p_user: who.user || null, p_roster: who.roster || null, p_status: status || null, p_note: note || null })); }
   },
   roster: {
     async list() { return check(await sb.rpc("roster_list")); },

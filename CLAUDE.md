@@ -29,4 +29,4 @@ Chris is the KCSO FOPLC Vice President and a super admin. He isn't a coder, so u
 - Never put model names in commits or files.
 
 ## Keeping chats small
-Start a new chat for each separate project. At the end of a chat, offer Chris a short handoff note for the next one. Don't keep long histories in this file: the current state lives in the code and git log.
+Start a new chat for each separate project. At the end of a chat, offer Chris the `handoff` skill (`.claude/skills/handoff`): it writes the handoff note, starts the new chat with it and archives the old one. Don't keep long histories in this file: the current state lives in the code and git log.

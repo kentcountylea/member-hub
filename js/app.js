@@ -3879,6 +3879,36 @@ async function viewAdminSetup() {
 const membersTabs = on => isAdmin() ? html`<div class="seg" role="tablist">${[["app", "In the app", "#/admin/members"], ["not", "Not joined yet", "#/admin/roster"]].map(([k, l, h]) => html`<a role="tab" href="${h}" class="seg-link ${on === k ? "on" : ""}" ${on === k ? raw('aria-selected="true"') : ""}>${l}</a>`)}</div>` : "";
 
 // Someone on the union's list who hasn't joined the app: their details and an Invite button.
+// Membership status (administrators): one status per person, on their page, joined or not.
+const M_STATUS = {
+  "": ["b-closed", "Follows the dues list", "No decision. The County dues list decides if they're in good standing."],
+  keep: ["b-open", "Keep", "A member in good standing, even if they aren't on the dues list."],
+  quit: ["b-rejected", "Quit", "Left the union. Can't vote or be nominated, even if the dues list still has them."],
+  retired: ["b-rejected", "Retired", "Can't vote or be nominated, even if the dues list still has them."],
+  unknown: ["b-pending", "Unknown", "Still being checked. The dues list decides for now."] };
+const M_OUT = ["quit", "retired"];
+async function mountMemberStatus(box, who, name, account) {
+  if (!box) return;
+  let s; try { s = await api.dues.memberStatus(who); } catch (e) { box.innerHTML = rend(html`<p class="small muted">Couldn't load the status. ${e.message}</p>`); return; }
+  const cur = s.status || "", [cls, label, about] = M_STATUS[cur];
+  box.innerHTML = rend(html`<p style="margin:0 0 4px"><span class="badge ${cls}">${label}</span></p><p class="small muted" style="margin:0 0 8px">${about}${s.note ? html`<br>Note: ${s.note}` : ""}${cur && s.at ? html`<br>Set ${s.by ? "by " + s.by + " " : ""}on ${fmtDay(s.at)}.` : ""}</p>
+    <button type="button" class="btn btn-ghost btn-sm" data-mst>Change status</button>`);
+  $("[data-mst]", box).onclick = () => modal(html`<h2>Membership status</h2><p class="small muted">For ${name}. Only administrators can see this. Changes are recorded in the audit log.</p>
+    ${s.same_name.length ? html`<div class="card callout small"><b>Check first:</b> statuses go by name, so this will also apply to ${s.same_name.join(", ")}.</div>` : ""}
+    <form id="msf">${Object.entries(M_STATUS).map(([k, [, l, d]]) => html`<label class="check" style="align-items:flex-start"><input type="radio" name="mst" value="${k}" ${k === cur ? "checked" : ""} style="flex:none"><span><b>${l}</b><br><span class="small muted">${d}</span></span></label>`)}
+    <label for="msn">Note <span class="muted">(optional)</span></label><input id="msn" maxlength="300" autocomplete="off" value="${s.note || ""}" placeholder="e.g. Retired 12/1">
+    <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Save</button></div></form>`,
+    (md, close) => { $("#msf", md).onsubmit = async e => { e.preventDefault();
+      const v = $("input[name=mst]:checked", md).value;
+      try { await busy(e.submitter || $("#msf .btn-primary", md), () => api.dues.setMemberStatus(who, v, $("#msn", md).value.trim())); } catch { return; /* busy() already showed the error */ }
+      close();
+      const askOff = M_OUT.includes(v) && account?.active && account.id !== S.me.id;
+      if (!askOff) toast("Status saved");
+      else if (await confirmBox(`Also turn off ${name}'s sign-in?`, "They're marked " + M_STATUS[v][1] + ", so they can't vote or be nominated. They can still sign in and read everything. Turning off their sign-in signs them out of every device. You can turn it back on later.", "Turn off sign-in", true, "Leave it on")) {
+        try { await api.admin.updateMember(account.id, account.role, false, account.title || ""); toast("Status saved and sign-in turned off"); } catch (err) { toast(err.message); }
+      } else toast("Status saved. They can still sign in.");
+      render(); }; });
+}
 async function viewRosterPerson(id) {
   if (!isAdmin()) return adminOnly("Member");
   const r = (await api.roster.list()).find(x => String(x.id) === String(id));
@@ -3891,8 +3921,10 @@ async function viewRosterPerson(id) {
         ${r.email || r.phone ? contactBtns(r) : ""}
         <p class="small muted"><b>${r.job || "Job not set"}</b><br>${[r.email || "No email on file", r.phone, r.unit].filter(Boolean).join(" · ")}<br>${r.invited_at ? "Invited " + ago(r.invited_at) + "." : "Not invited yet."}</p>
         <div class="btn-row"><button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button><button class="btn btn-ghost" id="pedit">Edit details</button></div>
-        <div class="hint">Sends their personal invite by email or text. It works once, for them only.</div></div>`,
+        <div class="hint">Sends their personal invite by email or text. It works once, for them only.</div>
+        <div class="section-title" style="margin-top:18px"><h2>Membership status</h2></div><div id="mstat"><div class="small muted">Loading…</div></div></div>`,
     mount(root) {
+      mountMemberStatus($("#mstat", root), { roster: r.id }, r.full_name);
       $("#pinv", root).onclick = async e => { const code = await busy(e.currentTarget, () => api.roster.invite(r.id)); sendRosterInvite(r, code); e.currentTarget.textContent = "Send the invite again"; };
       $("#pedit", root).onclick = () => modal(html`<h2>Details</h2><p class="small muted">For ${r.full_name}. Email and phone are used to send their invite. Saved right away and recorded in the audit log.</p>
         <form id="cf"><label for="ce">Email</label><input id="ce" type="email" maxlength="254" autocomplete="off" value="${r.email || ""}" placeholder="name@example.com">
@@ -4169,7 +4201,7 @@ let memberQuery = "";
 async function viewAdminMembers() {
   if (!isBoard()) return { title: "Members", back: true, body: html`<div class="err">Board members only.</div>` };
   const [members, invites, dues] = await Promise.all([api.admin.members(), api.admin.invites().catch(() => []), isAdmin() ? api.dues.status().catch(() => null) : null]);
-  const DUES = { paying: "On dues list", zero: "On dues list ($0)", board: "Board / admin (exempt)", verified: "Verified by an admin", not_found: "Not on the dues list" };
+  const DUES = { paying: "On dues list", zero: "On dues list ($0)", board: "Board / admin (exempt)", keep: "Kept as a member", quit: "Quit", retired: "Retired", not_found: "Not on the dues list" };
   const duesOf = m => dues?.loaded ? dues.accounts?.[m.id] : null;
   const notFound = members.filter(m => m.active && duesOf(m)?.status === "not_found");
   const q = memberQuery.toLowerCase();
@@ -4178,7 +4210,7 @@ async function viewAdminMembers() {
     && (!q || nameMatch([i.full_name, i.badge_number, i.email].join(" "), q.split(/[\s,]+/).filter(Boolean))));
   return {
     title: "Members", back: true,
-    body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), check <b>Verified member</b> on their page.</div></div>` : ""}
+    body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), set their <b>Membership status</b> to <b>Keep</b> on their page.</div></div>` : ""}
       <input id="q" type="search" placeholder="Search name, email, badge, job…" value="${memberQuery}">
       ${jobFilters()}
       <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">Invite someone</a></div>
@@ -4200,22 +4232,21 @@ async function viewMember(id) {
   const [members, dues] = await Promise.all([api.admin.members(), isAdmin() ? api.dues.status().catch(() => null) : null]);
   const m = members.find(x => x.id === id);
   if (!m) return { title: "Member", back: true, body: html`<div class="empty">This member wasn't found. They may have been deleted.</div>` };
-  const DUES = { paying: "On dues list", zero: "On dues list ($0)", board: "Board / admin (exempt)", verified: "Verified by an admin", not_found: "Not on the dues list" };
+  const DUES = { paying: "On dues list", zero: "On dues list ($0)", board: "Board / admin (exempt)", keep: "Kept as a member", quit: "Quit", retired: "Retired", not_found: "Not on the dues list" };
   const duesOf = x => dues?.loaded ? dues.accounts?.[x.id] : null;
   return {
     title: m.full_name, back: true,
     body: html`<div class="card member-page">
           <p style="margin:0 0 8px"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.job || "Job not set"} · <span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Turned off"}</span></p>
           ${m.preferred_name ? html`<p class="small" style="margin:-6px 0 6px">Goes by <b>${m.preferred_name}</b></p>` : ""}${m.id !== S.me.id && m.active ? contactBtns(m, html`<a class="btn btn-sm btn-primary" href="#/inbox/new" data-dmto="${m.id}">${I.mail} Message</a>`) : ""}<p class="small muted">${m.email || ""}${m.phone ? " · " + m.phone : ""}${m.badge_number ? " · #" + m.badge_number : ""}<br>Joined ${fmtDay(m.created_at)}<br>Seniority date: <b>${m.seniority_date ? fmtDate0(m.seniority_date) : "not entered"}</b>${isAdmin() ? html`<br>Date of birth: <b id="mdob">…</b> <span class="muted">(admins only)</span>` : ""}${m.seniority_check === "matched" ? html` <span class="badge b-open">Matches ${m.seniority_list_name || "list"}</span>` : m.seniority_check === "differs" ? html` <span class="badge b-pending">${m.seniority_list_name || "List"} says ${fmtDate0(m.seniority_list_date)}</span>` : m.seniority_date ? html` <span class="badge b-closed">Not found on lists</span>` : ""}</p>
-          ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Account</h2></div><form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
+          ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Membership status</h2><span class="small muted">Admins only</span></div><div id="mstat"><div class="small muted">Loading…</div></div>
+          <div class="section-title" style="margin-top:18px"><h2>Account</h2></div><form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
           <label for="mjob">Job</label>${jobSelect("mjob", m.job)}
           <label for="r">Account type</label><select id="r">${["member", "board", "exec", "admin"].map(t => html`<option value="${t}" ${typeOf(m) === t ? "selected" : ""}>${TYPE_LABEL[t]}</option>`)}</select>
           <div id="tw"><label for="t">Title</label><select id="t"></select></div>
           <div class="hint" id="th"></div>
           <label class="check"><input type="checkbox" id="a" ${m.active ? "checked" : ""}> Active member (can sign in and vote)</label>
-          ${duesOf(m) ? html`<div class="small" style="margin:10px 0 4px"><b>Dues:</b> ${DUES[duesOf(m).status] || duesOf(m).status}${duesOf(m).unit ? " · " + duesOf(m).unit : ""}${m.dues_employee_id ? " · Employee #" + m.dues_employee_id : ""}</div>
-            ${["not_found", "verified"].includes(duesOf(m).status) ? html`<label class="check"><input type="checkbox" id="dov" ${duesOf(m).override ? "checked" : ""}> Verified member in good standing</label>
-            <div class="hint">Use when they're a member but don't show on the County dues list, for example a different spelling. Lets them vote and be nominated. Saved right away and recorded in the audit log.</div>` : ""}` : ""}
+          ${duesOf(m) ? html`<div class="small" style="margin:10px 0 4px"><b>Dues:</b> ${DUES[duesOf(m).status] || duesOf(m).status}${duesOf(m).unit ? " · " + duesOf(m).unit : ""}${m.dues_employee_id ? " · Employee #" + m.dues_employee_id : ""}</div>` : ""}
           <div class="hint">Unchecking this blocks access right away and signs them out of every device, for example if someone leaves the unit. Their past votes still count. You can turn them back on later.</div>
           <div class="btn-row" style="margin-top:12px"><button class="btn btn-primary">Save changes</button></div></form>` : ""}
           ${m.id !== S.me.id && (isAdmin() || m.role === "member") ? html`<div class="section-title" style="margin-top:18px"><h2>Account fixes</h2></div>
@@ -4227,7 +4258,7 @@ async function viewMember(id) {
           ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>IA cases</h2><span class="small muted">Admins only</span></div><div id="mcases"><div class="small muted">Loading…</div></div>` : ""}</div>`,
     mount(md) {
       const close = () => {};
-      setTimeout(() => { const dov = document.querySelector("#dov"); if (dov) dov.onchange = async () => { try { await api.dues.setOverride(m.id, dov.checked); toast(dov.checked ? "Marked as a verified member" : "Verification removed"); } catch (err) { dov.checked = !dov.checked; toast(err.message); } }; }, 0);
+      if (isAdmin()) mountMemberStatus($("#mstat", md), { user: m.id }, m.full_name, m);
       if (isAdmin()) api.birthDateOf(m.id).then(d => { const el = $("#mdob"); if (el) el.textContent = d ? fmtDate0(d) : "not entered"; }).catch(() => {});
       const fillTitles = () => {
         const r = $("#r", md); if (!r) return; const t = r.value, list = typeTitles(t), sel = $("#t", md), keep = sel.value || m.title || "";
