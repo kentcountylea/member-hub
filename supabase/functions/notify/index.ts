@@ -166,6 +166,7 @@ Deno.serve(async (req) => {
 
     let audience: "all" | "board" | "admins" | "user" | "users" | "people" = "all";
     let mail: { to: string[]; key: string; m: Mail } | null = null;
+    let joinMail: { key: string; m: Mail } | null = null;   // same news for dues members who haven't joined, with a Join button
 
     if (type === "election_nominated" || type === "election_nominee_added") {
       // Tell a nominee they were nominated, with Accept and Decline. Once per nominee per election.
@@ -241,6 +242,12 @@ Deno.serve(async (req) => {
           later ? `Voting opens ${detroit(p.opens_at)} and closes ${detroit(p.closes_at)}.` : `Voting closes ${detroit(p.closes_at)}.`,
           "Tap the button to open the vote in the Member Hub. Your ballot is secret, and you can vote once."],
         button: { label: "Open the vote", url: APP_URL + "?vote=" + id } } };
+      joinMail = { key: "poll_open_join:" + id, m: {
+        subject: (later ? "Vote coming up: " : "Vote now: ") + short(p.title, 90),
+        lines: [later ? "A union vote is coming up" : "A union vote is open", p.title,
+          later ? `Voting opens ${detroit(p.opens_at)} and closes ${detroit(p.closes_at)}.` : `Voting closes ${detroit(p.closes_at)}.`,
+          "Union votes happen in the KCSO FOPLC Member Hub, the union's app. You haven't joined yet: it takes about two minutes with your County employee number (it's on your paystub). Your ballot is secret."],
+        button: { label: "Join and vote", url: APP_URL + "?vote=" + id } } };
     } else if (type === "election_open") {
       // Nominations just opened for a board seat. Goes to every member, by app and email.
       if (!isAdmin) return json({ error: "Not allowed" }, 403);
@@ -253,6 +260,11 @@ Deno.serve(async (req) => {
         lines: ["Nominations are open for " + e.seat, `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${detroit(e.nominations_close)}. A nomination doesn't need a second.`,
           "Once nominations close, the board confirms who accepts. Then a secret-ballot vote opens for everyone."],
         button: { label: "Make a nomination", url: APP_URL + "?election=" + id } } };
+      joinMail = { key: "election_open_join:" + id, m: {
+        subject: "Nominations open: " + short(e.seat, 80),
+        lines: ["Nominations are open for " + e.seat, `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${detroit(e.nominations_close)}.`,
+          "Nominations and the vote happen in the KCSO FOPLC Member Hub, the union's app. You haven't joined yet: it takes about two minutes with your County employee number (it's on your paystub)."],
+        button: { label: "Join and nominate", url: APP_URL + "?election=" + id } } };
     } else if (type === "survey") {
       if (!isBoard) return json({ error: "Not allowed" }, 403);
       const { data: v } = await db.from("surveys").select("title, status").eq("id", id).single();
@@ -431,6 +443,10 @@ Deno.serve(async (req) => {
     }));
     let emailed = 0;
     if (mail && mailer && (await once(db, mail.key))) emailed = await sendMail(mail.to, mail.m);
+    if (joinMail && mailer && (await once(db, joinMail.key))) {
+      const { data: un } = await db.rpc("roster_unjoined_emails");
+      emailed += await sendMail((un ?? []).map((x: { email: string }) => x.email), joinMail.m);
+    }
     return json({ sent, removed, emailed });
   } catch (e) {
     console.error(e);

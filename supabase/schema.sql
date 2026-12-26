@@ -4483,3 +4483,18 @@ begin
   update public.election_nominations set nominee_id = p_user, nominee_roster_id = null where nominee_roster_id = v_r;
 end $$;
 revoke all on function public.election_link_new_member(uuid) from public, anon, authenticated;
+
+-- =====================================================================
+-- 42. EMAILS THAT INVITE MEMBERS WHO HAVEN'T JOINED
+-- Vote and nomination announcements, and vote reminders, also go to
+-- dues-paying members who haven't joined the app (their contact-list email),
+-- with a "Join the Member Hub" button. Used by the notify and
+-- event-reminders functions only.
+-- =====================================================================
+create or replace function public.roster_unjoined_emails() returns table (email text)
+language sql stable security definer set search_path = public as $$
+  select distinct lower(r.email) from public.roster_candidates() c join public.member_roster r on r.id = c.roster_id
+   where r.email is not null and r.email ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+     and not exists (select 1 from public.profiles p where lower(p.email) = lower(r.email))
+$$;
+revoke all on function public.roster_unjoined_emails() from public, anon, authenticated;

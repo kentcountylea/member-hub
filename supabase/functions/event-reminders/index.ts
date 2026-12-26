@@ -181,6 +181,7 @@ async function remindVoters(now: Date) {
         try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
         catch (e) { console.error("reminder email failed", (e as Error).message); }
       }
+      await emailUnjoined(subject, [stage.title.replace(/^\S+\s/, ""), String(p.title), `Voting closes ${closes}.`], "Join and vote", APP_URL + "?vote=" + p.id);
     }
     n++;
   }
@@ -223,8 +224,31 @@ async function announceNominations(now: Date) {
         try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text } : { from, to: from, bcc: batch, subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text }); }
         catch (err) { console.error("nominations email failed", (err as Error).message); }
       }
+      await emailUnjoined("Nominations open: " + String(e.seat).slice(0, 80), ["Nominations are open for " + e.seat,
+        `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${closes}.`], "Join and nominate", APP_URL + "?election=" + e.id);
     }
     n++;
+  }
+  return n;
+}
+
+// Members on the dues list who haven't joined the app: same news, with a Join button.
+async function emailUnjoined(subject: string, lines: string[], label: string, url: string) {
+  if (!mailer) return 0;
+  const { data: un } = await db.rpc("roster_unjoined_emails");
+  const to = (un ?? []).map((x: { email: string }) => x.email) as string[];
+  if (!to.length) return 0;
+  const from = `"${MAIL_NAME.replace(/"/g, "")}" <${MAIL_USER}>`;
+  const all = [...lines, "This happens in the KCSO FOPLC Member Hub, the union's app. You haven't joined yet: it takes about two minutes with your County employee number (it's on your paystub)."];
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">${all.map((l, i) => i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`).join("")}
+    ${APP_URL ? `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">${esc(label)}</a></p>` : ""}
+    <p style="color:#5b6b80;font-size:13px;margin-top:24px">Sent by the ${esc(MAIL_NAME)} to members on the union's dues list.</p></div>`;
+  const text = [...all, ...(APP_URL ? [label + ": " + url] : [])].join("\n\n");
+  let n = 0;
+  for (let i = 0; i < to.length; i += 50) {
+    const batch = to.slice(i, i + 50);
+    try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); n += batch.length; }
+    catch (e) { console.error("join email failed", (e as Error).message); }
   }
   return n;
 }

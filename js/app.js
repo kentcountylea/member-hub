@@ -175,6 +175,8 @@ async function boot() {
   const electionId = new URLSearchParams(location.search).get("election");
   const nomAnswer = new URLSearchParams(location.search).get("answer");
   if (electionId && (nomAnswer === "accept" || nomAnswer === "decline")) S.pendingAnswer = { id: electionId, answer: nomAnswer === "accept" ? "accepted" : "declined" };
+  // From an email to someone who may not have joined yet: the sign-in screen opens on Join, with why.
+  S.joinReason = S.pendingAnswer ? "nominated" : voteId ? "vote" : electionId ? "nominate" : null;
   const joinCode = (new URLSearchParams(location.search).get("join") || "").trim().toUpperCase();
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
   // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
@@ -355,7 +357,7 @@ function renderAuth() {
   if (S.joinCode || S.wantRequest) history.replaceState(null, "", location.pathname + location.hash);
   if (S.joinCode) return acceptInvite(panel, S.joinCode);
   if (S.wantRequest) return showRequest(panel);
-  if (S.pendingAnswer) return showJoin(panel, "", true);
+  if (S.joinReason) { const r = S.joinReason; S.joinReason = null; return showJoin(panel, "", r); }
   showSignIn(panel);
 }
 // Opened from an invite link or QR code: a "Join the FOPLC" welcome with one Confirm button.
@@ -429,7 +431,7 @@ function showReset(panel) {
 function showJoin(panel, prefill = "", nominated = false) {
   if (prefill) return showJoinCode(panel, prefill);
   panel.innerHTML = rend(html`${authTabs("join")}
-    ${nominated ? html`<div class="note" style="margin-top:8px"><b>You've been nominated.</b> Join the Member Hub to accept or decline. Already in the app? Tap <b>Sign in</b> above.</div>` : ""}
+    ${nominated ? html`<div class="note" style="margin-top:8px"><b>${nominated === "vote" ? "A union vote is open." : nominated === "nominate" ? "Nominations are open." : "You've been nominated."}</b> Join the Member Hub to ${nominated === "vote" ? "vote" : nominated === "nominate" ? "make a nomination" : "accept or decline"}. Already in the app? Tap <b>Sign in</b> above.</div>` : ""}
     <p class="small muted" style="margin-top:8px">Members on the union's dues list can join with their County employee number. You're approved right away when it matches the last name on file.</p>
     <form id="f"><label for="emp">Employee number</label>
     <input id="emp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{3,8}" title="Your County employee number (digits only)" placeholder="e.g. 31234" style="letter-spacing:.06em;font-weight:700">
