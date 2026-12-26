@@ -3454,13 +3454,18 @@ create table if not exists public.election_nominations (
   nominee_id   uuid not null references public.profiles(id) on delete cascade,
   primary key (election_id, nominator_id)
 );
--- The board's record of whether each nominee accepted.
+-- Everyone nominated, and their answer. Accepted nominees go on the ballot.
+-- Answers are kept (who answered, when, and how) even after a decline.
 create table if not exists public.election_nominees (
   election_id uuid not null references public.elections(id) on delete cascade,
   user_id     uuid not null references public.profiles(id) on delete cascade,
   status      text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
   primary key (election_id, user_id)
 );
+alter table public.election_nominees add column if not exists nominated_at timestamptz not null default now();
+alter table public.election_nominees add column if not exists responded_at timestamptz;
+alter table public.election_nominees add column if not exists responded_by uuid references public.profiles(id) on delete set null;
+alter table public.election_nominees add column if not exists responded_via text check (responded_via in ('app', 'email', 'board'));
 alter table public.elections enable row level security;
 alter table public.election_nominations enable row level security;
 alter table public.election_nominees enable row level security;
@@ -3486,10 +3491,16 @@ language sql stable security definer set search_path = public as $$
       'id', e.id, 'seat', e.seat, 'details', e.details, 'state', public.election_state(e),
       'nominations_close', e.nominations_close, 'poll_id', e.poll_id, 'created_at', e.created_at,
       'my_nominee', (select n.nominee_id from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
+      'my_status', (select n.status from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
+      'my_responded_at', (select n.responded_at from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
       -- Members see only accepted nominees. The board also sees everyone nominated, how many nominations each got, and their answer.
       'nominees', (select coalesce(jsonb_agg(jsonb_build_object(
             'user_id', u.id, 'name', u.full_name, 'status', coalesce(en.status, 'pending'),
-            'count', case when public.is_board() then (select count(*) from public.election_nominations n where n.election_id = e.id and n.nominee_id = u.id) end)
+            'count', case when public.is_board() then (select count(*) from public.election_nominations n where n.election_id = e.id and n.nominee_id = u.id) end,
+            'nominated_at', case when public.is_board() then en.nominated_at end,
+            'responded_at', case when public.is_board() then en.responded_at end,
+            'responded_via', case when public.is_board() then en.responded_via end,
+            'responded_by', case when public.is_board() then (select full_name from public.profiles where id = en.responded_by) end)
           order by u.full_name), '[]'::jsonb)
          from (select nominee_id as id from public.election_nominations where election_id = e.id
                union select user_id from public.election_nominees where election_id = e.id) ids
@@ -3530,7 +3541,32 @@ begin
   if not exists (select 1 from public.profiles where id = p_nominee and active) then raise exception 'Pick an active member.'; end if;
   insert into public.election_nominations(election_id, nominator_id, nominee_id) values (p_id, auth.uid(), p_nominee)
   on conflict (election_id, nominator_id) do update set nominee_id = excluded.nominee_id;
+  insert into public.election_nominees(election_id, user_id) values (p_id, p_nominee) on conflict do nothing;
 end $$;
+
+-- The nominee answers for themselves, in the app or from the emailed buttons.
+create or replace function public.election_respond(p_id uuid, p_answer text, p_via text default 'app') returns void
+language plpgsql security definer set search_path = public as $$
+declare e public.elections; other text;
+begin
+  if p_answer not in ('accepted', 'declined') then raise exception 'Accept or decline.'; end if;
+  select * into e from public.elections where id = p_id;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) not in ('nominating', 'confirming') then raise exception 'Voting has already opened, so the ballot can''t change. Talk to the Election Official.'; end if;
+  if not exists (select 1 from public.election_nominees where election_id = p_id and user_id = auth.uid()) then raise exception 'You haven''t been nominated for this seat.'; end if;
+  if p_answer = 'accepted' then
+    select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
+     where n.user_id = auth.uid() and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
+    if other is not null then raise exception 'You already accepted the nomination for %. By-Law 10, Sec. 2 allows only one position. Decline that one first.', other; end if;
+  end if;
+  update public.election_nominees set status = p_answer, responded_at = now(), responded_by = auth.uid(),
+         responded_via = case when p_via = 'email' then 'email' else 'app' end
+   where election_id = p_id and user_id = auth.uid();
+  perform public.log_action('election.response', jsonb_build_object('seat', e.seat, 'nominee', (select full_name from public.profiles where id = auth.uid()),
+    'answer', p_answer, 'via', case when p_via = 'email' then 'email' else 'app' end));
+end $$;
+revoke all on function public.election_respond(uuid, text, text) from public, anon;
+grant execute on function public.election_respond(uuid, text, text) to authenticated;
 
 -- The board records a nominee's answer, or adds a nominee. p_status: pending, accepted or declined.
 create or replace function public.election_set_nominee(p_id uuid, p_user uuid, p_status text) returns void
@@ -3549,8 +3585,13 @@ begin
      where n.user_id = p_user and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
     if other is not null then raise exception 'Already an accepted nominee for %. By-Law 10, Sec. 2 allows only one position.', other; end if;
   end if;
-  insert into public.election_nominees(election_id, user_id, status) values (p_id, p_user, p_status)
-  on conflict (election_id, user_id) do update set status = excluded.status;
+  insert into public.election_nominees(election_id, user_id, status, responded_at, responded_by, responded_via)
+  values (p_id, p_user, p_status, case when p_status <> 'pending' then now() end, case when p_status <> 'pending' then auth.uid() end, case when p_status <> 'pending' then 'board' end)
+  on conflict (election_id, user_id) do update set status = excluded.status,
+    responded_at = case when excluded.status <> 'pending' then now() else public.election_nominees.responded_at end,
+    responded_by = case when excluded.status <> 'pending' then auth.uid() else public.election_nominees.responded_by end,
+    responded_via = case when excluded.status <> 'pending' then 'board' else public.election_nominees.responded_via end
+  where excluded.status <> 'pending' or public.election_nominees.status = 'pending';
   perform public.log_action('election.nominee', jsonb_build_object('seat', e.seat, 'nominee', (select full_name from public.profiles where id = p_user), 'status', p_status));
 end $$;
 

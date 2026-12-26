@@ -43,13 +43,14 @@ const mailer = MAIL_USER && MAIL_PASS
   : null;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const detroit = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-type Mail = { subject: string; lines: string[]; button?: { label: string; url: string }; foot?: string };
+type Mail = { subject: string; lines: string[]; button?: { label: string; url: string }; buttons?: { label: string; url: string; plain?: boolean }[]; foot?: string };
 function render(m: Mail) {
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">
     ${m.lines.map((l, i) => (i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`)).join("")}
     ${m.button && APP_URL ? `<p style="margin:22px 0"><a href="${esc(m.button.url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">${esc(m.button.label)}</a></p>` : ""}
+    ${m.buttons?.length && APP_URL ? `<p style="margin:22px 0">${m.buttons.map((b) => `<a href="${esc(b.url)}" style="${b.plain ? "background:#fff;color:#0b1f3a;border:2px solid #0b1f3a" : "background:#c9a227;color:#0b1f3a;border:2px solid #c9a227"};padding:10px 22px;border-radius:8px;text-decoration:none;font-weight:bold;display:inline-block;margin:0 8px 8px 0">${esc(b.label)}</a>`).join("")}</p>` : ""}
     <p style="color:#5b6b80;font-size:13px;margin-top:24px">${esc(m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email.")}</p></div>`;
-  const text = [...m.lines, ...(m.button && APP_URL ? [m.button.label + ": " + m.button.url] : []), "", m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email."].join("\n\n");
+  const text = [...m.lines, ...(m.button && APP_URL ? [m.button.label + ": " + m.button.url] : []), ...(APP_URL ? (m.buttons ?? []).map((b) => b.label + ": " + b.url) : []), "", m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email."].join("\n\n");
   return { html, text };
 }
 // One message per 50 people, everyone in Bcc, so no one sees anyone else's address.
@@ -89,7 +90,7 @@ const short = (s: string, n = 140) => (s.length > n ? s.slice(0, n - 1) + "…" 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const { type, id } = await req.json();
+    const { type, id, user: who } = await req.json();
 
     // Someone without an account asked for an invite. The caller isn't signed in, so nothing they send is
     // used: this only runs for a new request that hasn't been announced, and never includes a name.
@@ -165,6 +166,39 @@ Deno.serve(async (req) => {
 
     let audience: "all" | "board" | "admins" | "user" | "users" | "people" = "all";
     let mail: { to: string[]; key: string; m: Mail } | null = null;
+
+    if (type === "election_nominated" || type === "election_nominee_added") {
+      // Tell a nominee they were nominated, with Accept and Decline. Once per nominee per election.
+      const { data: e } = await db.from("elections").select("seat, status, poll_id, nominations_close").eq("id", id).single();
+      if (!e || e.status !== "nominating" || e.poll_id) return json({ error: "Not allowed" }, 403);
+      let nominee: string | null = null;
+      if (type === "election_nominated") {
+        const { data: n } = await db.from("election_nominations").select("nominee_id").eq("election_id", id).eq("nominator_id", me.id).maybeSingle();
+        nominee = n?.nominee_id ?? null;
+      } else {
+        if (!isBoard) return json({ error: "Not allowed" }, 403);
+        nominee = typeof who === "string" ? who : null;
+      }
+      if (!nominee || nominee === me.id) return json({ sent: 0 });
+      const { data: row } = await db.from("election_nominees").select("status").eq("election_id", id).eq("user_id", nominee).maybeSingle();
+      if (!row || row.status !== "pending") return json({ sent: 0 });
+      if (!(await once(db, `nominated:${id}:${nominee}`))) return json({ sent: 0 });
+      const { data: np } = await db.from("profiles").select("email, full_name").eq("id", nominee).single();
+      const answerBy = new Date(e.nominations_close) > new Date() ? detroit(e.nominations_close) : "as soon as you can";
+      let emailed = 0;
+      if (mailer && np?.email) emailed = await sendMail([np.email], { subject: "You've been nominated for " + short(e.seat, 80),
+        lines: ["You've been nominated for " + e.seat, `You were nominated for the ${e.seat} seat on the board. Do you accept the nomination?`,
+          `If you accept, your name goes on the ballot. If you decline, you won't be on it. Please answer by ${answerBy}.`],
+        buttons: [{ label: "Accept", url: APP_URL + "?election=" + id + "&answer=accept" }, { label: "Decline", url: APP_URL + "?election=" + id + "&answer=decline", plain: true }] });
+      const { data: subs } = await db.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", nominee);
+      let sent = 0;
+      const payload = JSON.stringify({ title: "🗳️ You've been nominated: " + short(e.seat, 50), body: "Tap to accept or decline the nomination.", url: "#/elections/" + id, tag: "nominated-" + id });
+      await Promise.allSettled((subs ?? []).map(async (s) => {
+        try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 60 * 60 * 24 }); sent++; }
+        catch (err) { const code = (err as { statusCode?: number }).statusCode; if (code === 404 || code === 410) await db.from("push_subscriptions").delete().eq("id", s.id); }
+      }));
+      return json({ sent, emailed });
+    }
     let target: string | null = null;
     let targets: string[] = [];
     let msg: { title: string; body: string; url: string; tag?: string };

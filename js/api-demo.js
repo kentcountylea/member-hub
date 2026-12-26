@@ -349,10 +349,14 @@ export const api = {
       const B = isBoard();
       return wait((db.elections || []).slice().reverse().map(e => {
         const ids = [...new Set([...(e.noms || []).map(n => n.nominee), ...Object.keys(e.answers || {})])];
+        const meta = e.meta || {};
         const nominees = ids.map(uid => ({ user_id: uid, name: db.profiles.find(p => p.id === uid)?.full_name || "Member", status: (e.answers || {})[uid] || "pending",
-          count: B ? (e.noms || []).filter(n => n.nominee === uid).length : null })).filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
+          count: B ? (e.noms || []).filter(n => n.nominee === uid).length : null,
+          responded_at: B ? meta[uid]?.at || null : null, responded_via: B ? meta[uid]?.via || null : null, responded_by: B ? meta[uid]?.by || null : null }))
+          .filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
         return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, poll_id: e.poll_id || null, created_at: e.created_at,
-          my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees };
+          my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees,
+          my_status: ids.includes(db.me) ? (e.answers || {})[db.me] || "pending" : null, my_responded_at: (e.meta || {})[db.me]?.at || null };
       }));
     },
     async live() {
@@ -381,7 +385,9 @@ export const api = {
     async setNominee(id, user, status) {
       need(isBoard(), "Board members only.");
       const e = db.elections.find(x => x.id === id); need(["nominating", "confirming"].includes(this._st(e)), "The nominee list is locked once voting opens.");
-      e.answers = { ...(e.answers || {}), [user]: status }; save(); return wait();
+      if (status !== "pending" || !(e.answers || {})[user]) e.answers = { ...(e.answers || {}), [user]: status };
+      if (status !== "pending") e.meta = { ...(e.meta || {}), [user]: { at: now(), via: "board", by: me().full_name } };
+      save(); return wait();
     },
     async closeNominations(id) { need(isAdmin(), "Only an administrator can close nominations."); const e = db.elections.find(x => x.id === id); e.nominations_close = now(); save(); return wait(); },
     async openVote(id, closes) {
@@ -394,7 +400,12 @@ export const api = {
       db.polls.find(x => x.id === pid).allow_writein = true;
       e.poll_id = pid; e.status = "voting"; save(); return pid;
     },
-    async cancel(id) { need(isAdmin(), "Only an administrator can cancel an election."); const e = db.elections.find(x => x.id === id); e.status = "cancelled"; save(); return wait(); }
+    async cancel(id) { need(isAdmin(), "Only an administrator can cancel an election."); const e = db.elections.find(x => x.id === id); e.status = "cancelled"; save(); return wait(); },
+    async respond(id, answer, via) {
+      const e = db.elections.find(x => x.id === id); need(["nominating", "confirming"].includes(this._st(e)), "Voting has already opened, so the ballot can't change.");
+      need((e.noms || []).some(n => n.nominee === db.me) || (e.answers || {})[db.me], "You haven't been nominated for this seat.");
+      e.answers = { ...(e.answers || {}), [db.me]: answer }; e.meta = { ...(e.meta || {}), [db.me]: { at: now(), via: via || "app", by: me().full_name } }; save(); return wait();
+    }
   },
   polls: {
     async list() {

@@ -173,6 +173,8 @@ async function boot() {
   const voteId = new URLSearchParams(location.search).get("vote");
   const bvoteId = new URLSearchParams(location.search).get("bvote");
   const electionId = new URLSearchParams(location.search).get("election");
+  const nomAnswer = new URLSearchParams(location.search).get("answer");
+  if (electionId && (nomAnswer === "accept" || nomAnswer === "decline")) S.pendingAnswer = { id: electionId, answer: nomAnswer === "accept" ? "accepted" : "declined" };
   const joinCode = (new URLSearchParams(location.search).get("join") || "").trim().toUpperCase();
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
   // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
@@ -1169,7 +1171,10 @@ async function viewElection(id) {
   const nameFor = uid => S.names.get(uid)?.full_name || "a member";
   const accepted = e.nominees.filter(n => n.status === "accepted");
   const canEdit = B && ["nominating", "confirming"].includes(e.state);
-  const ANS = { pending: "Not asked yet", accepted: "Accepted", declined: "Declined" };
+  const ANS = { pending: "Waiting for an answer", accepted: "Accepted", declined: "Declined" };
+  const VIA = { app: "in the app", email: "from the email", board: "marked by the board" };
+  const answered = n => n.responded_at ? html`<br>${ANS[n.status]} ${n.responded_via === "board" ? html`(marked by ${n.responded_by || "the board"})` : VIA[n.responded_via] || ""} · ${fmtDate(n.responded_at)}` : "";
+  const canAnswer = e.my_status && ["nominating", "confirming"].includes(e.state);
   return {
     title: "Board election", back: true,
     body: html`<div class="card"><div class="meta">${elBadge(e.state)}</div><h1 style="margin:6px 0">${e.seat}</h1>
@@ -1178,11 +1183,16 @@ async function viewElection(id) {
           <li${e.state === "nominating" ? ' style="font-weight:700;color:inherit"' : ""}>Nominations${e.state === "nominating" ? ` close ${fmtDate(e.nominations_close)}` : " closed"}</li>
           <li${e.state === "confirming" ? ' style="font-weight:700;color:inherit"' : ""}>The board confirms who accepts</li>
           <li${e.state === "voting" ? ' style="font-weight:700;color:inherit"' : ""}>Secret-ballot vote, usually one week, with a write-in spot</li></ol></div>
+      ${canAnswer ? html`<div class="card ${e.my_status === "pending" ? "callout" : ""}" id="myNom"><h2 style="margin-top:0">${e.my_status === "pending" ? "You've been nominated" : e.my_status === "accepted" ? "You accepted the nomination" : "You declined the nomination"}</h2>
+          <p class="small" style="margin-top:0">${e.my_status === "pending" ? html`Do you accept the nomination for <b>${e.seat}</b>? If you accept, your name goes on the ballot. If you decline, it won't.`
+            : e.my_status === "accepted" ? html`Your name will be on the ballot for ${e.seat}.${e.my_responded_at ? ` Answered ${fmtDate(e.my_responded_at)}.` : ""} You can change your answer until voting opens.`
+            : html`You won't be on the ballot for ${e.seat}.${e.my_responded_at ? ` Answered ${fmtDate(e.my_responded_at)}.` : ""} You can change your answer until voting opens.`}</p>
+          <div class="btn-row">${e.my_status !== "accepted" ? html`<button class="btn btn-gold" data-resp="accepted">${I.check} Accept</button>` : ""}${e.my_status !== "declined" ? html`<button class="btn btn-ghost" data-resp="declined" style="${e.my_status === "pending" ? "background:transparent;color:#fff;border:2px solid rgba(255,255,255,.7)" : ""}">Decline</button>` : ""}</div></div>` : ""}
       ${e.state === "nominating" ? html`<form class="card" id="nomF"><h2 style="margin-top:0">Your nomination</h2>
           ${e.my_nominee ? html`<p class="small">${I.check} You nominated <b>${nameFor(e.my_nominee)}</b>. You can change it until nominations close.</p>` : ""}
           <label for="nom">Nominate</label><select id="nom" required><option value="">Choose a member…</option><option value="${S.me.id}" ${e.my_nominee === S.me.id ? "selected" : ""}>Myself (${S.me.full_name})</option>
             ${people.filter(n => n.id !== S.me.id).map(n => html`<option value="${n.id}" ${e.my_nominee === n.id ? "selected" : ""}>${n.full_name}</option>`)}</select>
-          <div class="hint">Nominees must be members in good standing. A nomination doesn't need a second (By-Law 10). The board will ask the person if they accept.</div>
+          <div class="hint">Nominees must be members in good standing. A nomination doesn't need a second (By-Law 10). They'll get an app notification and an email to accept or decline.</div>
           <button class="btn btn-primary btn-block">${e.my_nominee ? "Change my nomination" : "Submit nomination"}</button></form>` : ""}
       ${live ? liveResultsCard(live) : ""}
       ${e.state === "confirming" && !B ? html`<div class="card"><p style="margin:0">Nominations are closed. The board is confirming who accepted. You'll be notified when voting opens.</p></div>` : ""}
@@ -1191,11 +1201,11 @@ async function viewElection(id) {
           ${e.state === "closed" && B ? html`<p class="small muted" style="margin:10px 0 0">An administrator gives the winner the ${e.seat} title under <b>More → Admin panel → Members</b>, and removes it from the previous holder.</p>` : ""}</div>` : ""}
       ${B && e.state !== "cancelled" ? html`<section class="board-zone" aria-label="Board only"><div class="board-zone-head">${I.lock}<b>Board only</b><span class="grow">Nominations and answers</span></div>
         <div class="card"><h2 style="margin-top:0">Nominees</h2>
-          ${e.nominees.length ? html`<div class="list">${e.nominees.map(n => html`<div class="item" style="flex-wrap:wrap"><div class="grow"><b>${n.name}</b><div class="small muted">${n.count ?? 0} nomination${n.count === 1 ? "" : "s"} · ${ANS[n.status]}</div></div>
+          ${e.nominees.length ? html`<div class="list">${e.nominees.map(n => html`<div class="item" style="flex-wrap:wrap"><div class="grow"><b>${n.name}</b><div class="small muted">${n.count ?? 0} nomination${n.count === 1 ? "" : "s"} · ${ANS[n.status]}${answered(n)}</div></div>
               ${canEdit ? html`<div class="btn-row" style="width:100%;margin-top:6px"><button class="btn btn-sm ${n.status === "accepted" ? "btn-primary" : "btn-ghost"}" data-ans="accepted" data-u="${n.user_id}">${I.check} Accepted</button><button class="btn btn-sm ${n.status === "declined" ? "btn-danger" : "btn-ghost"}" data-ans="declined" data-u="${n.user_id}">Declined</button></div>` : ""}</div>`)}</div>`
           : html`<p class="small muted">No nominations yet.</p>`}
           ${canEdit ? html`<label for="addN" style="margin-top:12px">Add a nominee</label><div class="row" style="gap:6px"><select id="addN" class="grow"><option value="">Choose a member…</option>${people.map(n => html`<option value="${n.id}">${n.full_name}</option>`)}</select><button class="btn btn-sm btn-ghost" id="addNb">Add</button></div>` : ""}
-          <p class="small muted" style="margin:10px 0 0">Members don't see nomination counts, or anyone who hasn't accepted. Ask each nominee, then mark their answer.</p></div>
+          <p class="small muted" style="margin:10px 0 0">Members don't see nomination counts, or anyone who hasn't accepted. Nominees answer in the app or from their email; if someone tells you in person, mark it here. Every answer is recorded.</p></div>
         ${A && e.state === "nominating" ? html`<button class="btn btn-ghost btn-block" id="closeNom">Close nominations now</button>` : ""}
         ${A && e.state === "confirming" ? html`<form class="card" id="openF"><h2 style="margin-top:0">Open the vote</h2>
             <p class="small">${accepted.length ? html`The ballot will list: <b>${accepted.map(n => n.name).join(", ")}</b>, plus a <b>Write-in</b> spot where members can type another name.` : "Mark at least one nominee as accepted first."}</p>
@@ -1208,10 +1218,16 @@ async function viewElection(id) {
     mount(root) {
       $("#nomF", root)?.addEventListener("submit", async ev => {
         ev.preventDefault(); const v = $("#nom", root).value; if (!v) return;
-        try { await busy(ev.submitter, () => api.elections.nominate(id, v)); toast("Nomination saved: " + nameFor(v)); render(); } catch (err) { toast(err.message); }
+        try { await busy(ev.submitter, () => api.elections.nominate(id, v)); api.push.notify("election_nominated", id).catch(() => {}); toast("Nomination saved: " + nameFor(v) + (v === S.me.id ? "" : ". They'll be asked to accept.")); render(); } catch (err) { toast(err.message); }
       });
       $$("[data-ans]", root).forEach(b => b.onclick = () => busy(b, () => api.elections.setNominee(id, b.dataset.u, b.dataset.ans)).then(render).catch(err => toast(err.message, 6000)));
-      $("#addNb", root)?.addEventListener("click", ev => { const v = $("#addN", root).value; if (!v) return; busy(ev.currentTarget, () => api.elections.setNominee(id, v, "pending")).then(render).catch(err => toast(err.message)); });
+      $("#addNb", root)?.addEventListener("click", ev => { const v = $("#addN", root).value; if (!v) return; busy(ev.currentTarget, () => api.elections.setNominee(id, v, "pending")).then(() => { api.push.notify("election_nominee_added", id, v).catch(() => {}); render(); }).catch(err => toast(err.message)); });
+      const answer = async (ans, via) => {
+        if (!await confirmBox(ans === "accepted" ? "Accept the nomination?" : "Decline the nomination?", ans === "accepted" ? `Your name goes on the ballot for ${e.seat}.` : `You won't be on the ballot for ${e.seat}. Your answer is recorded.`, ans === "accepted" ? "Accept" : "Decline", ans !== "accepted")) return;
+        try { await api.elections.respond(id, ans, via); toast(ans === "accepted" ? "You accepted. Your name will be on the ballot." : "You declined. Your answer is recorded."); render(); } catch (err) { toast(err.message, 6000); }
+      };
+      $$("[data-resp]", root).forEach(b => b.onclick = () => answer(b.dataset.resp, "app"));
+      if (S.pendingAnswer?.id === id) { const a = S.pendingAnswer.answer; S.pendingAnswer = null; if (canAnswer && e.my_status !== a) setTimeout(() => answer(a, "email"), 300); }
       $("#closeNom", root)?.addEventListener("click", async () => { if (await confirmBox("Close nominations now?", "Members won't be able to nominate anyone else.", "Close nominations")) { await api.elections.closeNominations(id); render(); } });
       $("#openF", root)?.addEventListener("submit", async ev => {
         ev.preventDefault(); const close = new Date($("#vc", root).value);

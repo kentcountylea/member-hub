@@ -191,7 +191,8 @@ export const api = {
     async setNominee(id, user, status) { check(await sb.rpc("election_set_nominee", { p_id: id, p_user: user, p_status: status })); },
     async closeNominations(id) { check(await sb.rpc("election_close_nominations", { p_id: id })); },
     async openVote(id, closes) { return check(await sb.rpc("election_open_vote", { p_id: id, p_closes_at: closes })); },
-    async cancel(id) { check(await sb.rpc("election_cancel", { p_id: id })); }
+    async cancel(id) { check(await sb.rpc("election_cancel", { p_id: id })); },
+    async respond(id, answer, via) { check(await sb.rpc("election_respond", { p_id: id, p_answer: answer, p_via: via || "app" })); }
   },
 
   threads: {
@@ -489,9 +490,9 @@ export const api = {
     },
     async removeSubscription(endpoint) { await sb.from("push_subscriptions").delete().eq("endpoint", endpoint); },
     // Ask the server to send a push (and, for votes, an email). The server writes the message text itself.
-    async notify(type, id) {
+    async notify(type, id, user) {
       if (!C.vapidPublicKey) return;
-      try { await sb.functions.invoke("notify", { body: { type, id } }); } catch (e) { console.warn("notify failed", e); }
+      try { await sb.functions.invoke("notify", { body: user ? { type, id, user } : { type, id } }); } catch (e) { console.warn("notify failed", e); }
     }
   }
 };
