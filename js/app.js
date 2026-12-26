@@ -2643,6 +2643,7 @@ function showRequest(panel) {
     e.preventDefault();
     try {
       await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value }));
+      api.push.notify("invite_request");
       panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. If you don't hear back in a few days, contact a board member.</p>
         <button class="btn btn-ghost btn-block" id="backIn">Back to sign in</button></div>`);
       $("#backIn", panel).onclick = () => showSignIn(panel);

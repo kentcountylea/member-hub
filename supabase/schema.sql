@@ -1404,6 +1404,7 @@ create table if not exists public.invite_requests (
   handled_at   timestamptz,
   created_at   timestamptz not null default now()
 );
+alter table public.invite_requests add column if not exists alerted_at timestamptz;  -- when the board got a phone alert about it
 
 alter table public.events          enable row level security;
 alter table public.resources       enable row level security;

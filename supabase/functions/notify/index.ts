@@ -34,6 +34,31 @@ const short = (s: string, n = 140) => (s.length > n ? s.slice(0, n - 1) + "…" 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
+    const { type, id } = await req.json();
+
+    // Someone without an account asked for an invite. The caller isn't signed in, so nothing they send is
+    // used: this only runs for a new request that hasn't been announced, and never includes a name.
+    if (type === "invite_request") {
+      const svc = createClient(URL_, SERVICE);
+      const { data: fresh, error: e1 } = await svc.from("invite_requests").update({ alerted_at: new Date().toISOString() })
+        .eq("status", "pending").is("alerted_at", null).gt("created_at", new Date(Date.now() - 15 * 60_000).toISOString()).select("id");
+      if (e1) throw e1;
+      if (!fresh?.length) return json({ ok: true });
+      const { count } = await svc.from("invite_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
+      const { data: board, error: e2 } = await svc.from("push_subscriptions").select("id, endpoint, p256dh, auth, profiles!inner(role, active)")
+        .eq("profiles.active", true).in("profiles.role", ["board", "admin"]);
+      if (e2) throw e2;
+      const text = JSON.stringify({ title: "🙋 New request to join", body: (count ?? 1) > 1 ? `${count} people are waiting for board approval.` : "Someone is waiting for board approval.", url: "#/admin/requests", tag: "invite-requests" });
+      await Promise.allSettled((board ?? []).map(async (s) => {
+        try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, text, { TTL: 60 * 60 * 24 }); }
+        catch (e) {
+          const code = (e as { statusCode?: number }).statusCode;
+          if (code === 404 || code === 410) await svc.from("push_subscriptions").delete().eq("id", s.id);
+        }
+      }));
+      return json({ ok: true });
+    }
+
     // Who is calling?
     const userClient = createClient(URL_, ANON, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
     const { data: { user } } = await userClient.auth.getUser();
@@ -45,7 +70,6 @@ Deno.serve(async (req) => {
     const isBoard = me.role === "board" || me.role === "admin";
     const isAdmin = me.role === "admin";
 
-    const { type, id } = await req.json();
     let audience: "all" | "board" | "admins" | "user" | "users" | "people" = "all";
     let target: string | null = null;
     let targets: string[] = [];
