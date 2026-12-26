@@ -3783,8 +3783,9 @@ async function viewRoster() {
   const all = await api.roster.list();
   const joined = all.filter(r => r.joined_id).length;
   const q = rosterQuery.trim().toLowerCase();
-  const offDues = all.filter(r => r.dues_status === "not_on_list").length;
-  const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" : rosterFilter === "not" ? !r.joined_id : r.joined_id))
+  const offDues = all.filter(r => r.dues_status === "not_on_list" && r.review !== "keep").length;
+  const REVIEW = { keep: ["b-open", "Kept: member"], quit: ["b-closed", "Quit"], retired: ["b-closed", "Retired"], unknown: ["b-pending", "Status unknown"] };
+  const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "not" ? !r.joined_id : r.joined_id))
     && (!q || [r.full_name, r.email, r.unit].join(" ").toLowerCase().includes(q)));
   const pct = all.length ? Math.round(joined / all.length * 100) : 0;
   return {
@@ -3795,7 +3796,7 @@ async function viewRoster() {
       <input id="rq" type="search" placeholder="Search name, email or Dispatch" value="${rosterQuery}">
       <div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ["joined", `Joined (${joined})`], ["all", "All"], ...(offDues ? [["dues", `Not on dues list (${offDues})`]] : [])].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>
       ${list.length ? html`<div class="card list">${list.map(r => html`<div class="item">
-          <div class="grow"><b>${r.full_name}</b>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
+          <div class="grow"><b>${r.full_name}</b>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
             <div class="small muted">${r.email || "No email"}${r.joined_id ? html` · <span class="ok-text">✓ Joined ${fmtDay(r.joined_at)}</span>` : r.invited_at ? ` · Invited ${ago(r.invited_at)}` : ""}</div></div>
           ${r.joined_id ? "" : html`<button class="btn btn-sm ${r.invited_at ? "btn-ghost" : "btn-primary"}" data-rinv="${r.id}">${r.invited_at ? "Resend" : "Invite"}</button>`}</div>`)}</div>`
         : html`<div class="empty">${rosterFilter === "not" && !q ? "Everyone on the list has joined. 🎉" : "No one matches."}</div>`}`,

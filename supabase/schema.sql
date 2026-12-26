@@ -3079,12 +3079,13 @@ create policy "roster admin" on public.member_roster for all using (public.is_ad
 -- Roster with who has joined, and their dues status (section 35).
 drop function if exists public.roster_list();
 create or replace function public.roster_list() returns table (id bigint, full_name text, email text, phone text, unit text,
-  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz, dues_status text)
+  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz, dues_status text, review text)
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.is_admin() then raise exception 'Administrators only.'; end if;
   return query
-    select r.id, r.full_name, r.email, r.phone, r.unit, r.invite_code, r.invited_at, j.id, j.created_at, r.dues_status
+    select r.id, r.full_name, r.email, r.phone, r.unit, r.invite_code, r.invited_at, j.id, j.created_at, r.dues_status,
+           public.dues_exception_for(r.full_name)
       from public.member_roster r
       left join lateral (
         select p.id, p.created_at from public.profiles p
@@ -3970,3 +3971,88 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.election_ineligible() from public, anon;
 grant execute on function public.election_ineligible() to authenticated;
+
+
+-- =====================================================================
+-- 36. DUES LIST DECISIONS (kept, quit, retired, unknown)
+-- People not on the County dues list whom the board has reviewed. They
+-- survive each new dues load. "Keep" counts as a member in good standing
+-- (for example Executive Board members, who pay no dues: By-Law 14, Sec. 2).
+-- Administrators only.
+-- =====================================================================
+create or replace function public.name_key(t text) returns text
+language sql immutable as $$
+  select public.norm_name(split_part(trim(coalesce(t, '')), ' ', 1)) || '|' ||
+         public.norm_name((regexp_split_to_array(trim(coalesce(t, '')), '\s+'))[array_length(regexp_split_to_array(trim(coalesce(t, '')), '\s+'), 1)])
+$$;
+create table if not exists public.dues_exceptions (
+  name_key   text primary key,
+  full_name  text not null,
+  status     text not null check (status in ('keep', 'quit', 'retired', 'unknown')),
+  decided_at timestamptz not null default now()
+);
+alter table public.dues_exceptions enable row level security;
+-- No policies: read only through the functions below.
+
+-- The board's decision for a name, nicknames included ("Bob" finds Robert).
+create or replace function public.dues_exception_for(p_full text, p_pref text default null) returns text
+language sql stable security definer set search_path = public as $$
+  select x.status from public.dues_exceptions x
+   where split_part(x.name_key, '|', 2) = split_part(public.name_key(p_full), '|', 2)
+     and (split_part(x.name_key, '|', 1) in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref))
+          or exists (select 1 from public.name_nicknames n
+                      where (n.formal = split_part(x.name_key, '|', 1) and n.nick in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))
+                         or (n.nick = split_part(x.name_key, '|', 1) and n.formal in (split_part(public.name_key(p_full), '|', 1), public.norm_name(p_pref)))))
+   limit 1
+$$;
+revoke all on function public.dues_exception_for(text, text) from public, anon, authenticated;
+
+-- Good standing also counts anyone the board marked Keep.
+create or replace function public.dues_eligible(p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  -- Quit or Retired overrides the dues list (the County file can lag); an admin's Verified still wins.
+  select exists (select 1 from public.profiles p where p.id = p_user and p.active and (
+      p.role in ('board', 'admin') or p.dues_override
+      or (coalesce(public.dues_exception_for(p.full_name, p.preferred_name), '') not in ('quit', 'retired') and (
+            not exists (select 1 from public.dues_list)
+            or exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id)
+            or public.dues_exception_for(p.full_name, p.preferred_name) = 'keep'))))
+$$;
+revoke all on function public.dues_eligible(uuid) from public, anon, authenticated;
+
+-- Write-in suggestions: the dues list, minus anyone the board marked Quit or Retired.
+create or replace function public.writein_suggest(p_poll uuid, p_q text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with q as (
+    select array_agg(t) toks from (
+      select public.norm_name(x) t from unnest(regexp_split_to_array(trim(coalesce(p_q, '')), '[\s,]+')) x) z where t <> ''),
+  ok as (
+    select public.is_member() and exists (select 1 from public.polls p where p.id = p_poll and p.allow_writein
+             and p.closed_early_at is null and now() >= p.opens_at and now() < p.closes_at)
+       and length(array_to_string((select toks from q), '')) >= 2 as go),
+  people as (
+    select 1 src, d.first_name f, regexp_split_to_array(d.last_name, '[\s-]+') l, null::text pref, d.first_name || ' ' || d.last_name display
+      from public.dues_list d where coalesce(public.dues_exception_for(d.first_name || ' ' || d.last_name), '') not in ('quit', 'retired')
+    union all
+    select 2, s.first_name, s.last_names, null::text, trim(s.first_name || ' ' || array_to_string(s.last_names, ' '))
+      from public.seniority_list s where s.first_name is not null and not exists (select 1 from public.dues_list)
+    union all
+    select 3, split_part(trim(pr.full_name), ' ', 1), (regexp_split_to_array(trim(pr.full_name), '\s+'))[2:], pr.preferred_name, trim(pr.full_name)
+      from public.profiles pr where pr.active and coalesce(trim(pr.full_name), '') <> '' and public.dues_eligible(pr.id)),
+  cand as (
+    select pe.*, public.norm_name(pe.f) nf,
+           array(select public.norm_name(x) from unnest(pe.l) x) nl,
+           array[public.norm_name(pe.f), public.norm_name(pe.pref)]
+             || array(select nick from public.name_nicknames where formal = public.norm_name(pe.f))
+             || array(select formal from public.name_nicknames where nick = public.norm_name(pe.f)) fv
+      from people pe, ok where ok.go),
+  hit as (
+    select distinct on (c.nf || '|' || array_to_string(c.nl, '')) c.display, c.src
+      from cand c, q
+     where not exists (
+       select 1 from unnest(q.toks) t
+        where not exists (select 1 from unnest(c.fv) v where v <> '' and v like t || '%')
+          and not exists (select 1 from unnest(c.nl) v where v <> '' and v like t || '%'))
+     order by c.nf || '|' || array_to_string(c.nl, ''), c.src)
+  select coalesce((select jsonb_agg(display order by display) from (select display from hit order by display limit 8) h), '[]'::jsonb)
+$$;
