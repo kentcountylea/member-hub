@@ -61,7 +61,8 @@ Deno.serve(async (req) => {
     const birthdays = await sendBirthdays(now);
     const boardVotes = await closeBoardVotes();
     const voteReminders = await remindVoters(now);
-    return json({ checked: events?.length ?? 0, reminded, sent, removed, birthdays, boardVotes, voteReminders });
+    const nominationsOpened = await announceNominations(now);
+    return json({ checked: events?.length ?? 0, reminded, sent, removed, birthdays, boardVotes, voteReminders, nominationsOpened });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e) }, 500);
@@ -179,6 +180,48 @@ async function remindVoters(now: Date) {
         const batch = to.slice(i, i + 50);
         try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
         catch (e) { console.error("reminder email failed", (e as Error).message); }
+      }
+    }
+    n++;
+  }
+  return n;
+}
+
+// ---- Scheduled nominations: announce them (app + email to every member) when they open ----
+async function announceNominations(now: Date) {
+  const hour = +new Intl.DateTimeFormat("en-US", { timeZone: "America/Detroit", hour: "2-digit", hourCycle: "h23" }).format(now);
+  const { data: els, error } = await db.from("elections").select("id, seat, details, nominations_open, nominations_close, announce")
+    .eq("status", "nominating").is("poll_id", null).eq("announce", true)
+    .lte("nominations_open", now.toISOString()).gt("nominations_close", now.toISOString());
+  if (error) throw error;
+  let n = 0;
+  for (const e of els ?? []) {
+    const left = (new Date(e.nominations_close).getTime() - now.getTime()) / 3600_000;
+    if ((hour < 8 || hour >= 21) && left > 24) continue;              // announce in the morning, not overnight
+    const { error: dup } = await db.from("email_log").insert({ key: "election_open:" + e.id });
+    if (dup) continue;                                                // already announced (or announced when created)
+    const closes = new Date(e.nominations_close).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const msg = { title: "🗳️ Nominations open: " + String(e.seat).slice(0, 60), body: "Nominate a member, or yourself, by " + closes + ".", url: "#/elections/" + e.id, tag: "election-" + e.id };
+    const { data: subs } = await db.from("push_subscriptions").select("id, endpoint, p256dh, auth, profiles!inner(active)").eq("profiles.active", true);
+    await Promise.allSettled((subs ?? []).map(async (s) => {
+      try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg), { TTL: 60 * 60 * 24 }); }
+      catch (err) { const code = (err as { statusCode?: number }).statusCode; if (code === 404 || code === 410) await db.from("push_subscriptions").delete().eq("id", s.id); }
+    }));
+    if (mailer) {
+      const { data: all } = await db.from("profiles").select("email").eq("active", true);
+      const to = [...new Set((all ?? []).map((x: { email: string | null }) => (x.email ?? "").toLowerCase()).filter((x: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))] as string[];
+      const from = `"${MAIL_NAME.replace(/"/g, "")}" <${MAIL_USER}>`;
+      const lines = ["Nominations are open for " + e.seat, `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${closes}. A nomination doesn't need a second.`,
+        ...(e.details ? [String(e.details).slice(0, 600)] : []), "Once nominations close, the board confirms who accepts. Then a secret-ballot vote opens for everyone."];
+      const url = APP_URL + "?election=" + e.id;
+      const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">${lines.map((l, i) => i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p style="white-space:pre-wrap">${esc(l)}</p>`).join("")}
+        ${APP_URL ? `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Make a nomination</a></p>` : ""}
+        <p style="color:#5b6b80;font-size:13px;margin-top:24px">Sent by the ${esc(MAIL_NAME)}. Don't forward this email.</p></div>`;
+      const text = [...lines, ...(APP_URL ? ["Make a nomination: " + url] : [])].join("\n\n");
+      for (let i = 0; i < to.length; i += 50) {
+        const batch = to.slice(i, i + 50);
+        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text } : { from, to: from, bcc: batch, subject: "Nominations open: " + String(e.seat).slice(0, 80), html, text }); }
+        catch (err) { console.error("nominations email failed", (err as Error).message); }
       }
     }
     n++;

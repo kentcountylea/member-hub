@@ -345,6 +345,7 @@ export const api = {
     _st(e) {
       if (e.status === "cancelled") return "cancelled";
       if (e.poll_id) { const p = db.polls.find(x => x.id === e.poll_id); if (!p) return "confirming"; return p.closed_early_at || new Date(p.closes_at) <= new Date() ? "closed" : "voting"; }
+      if (e.nominations_open && new Date(e.nominations_open) > new Date()) return "scheduled";
       return new Date(e.nominations_close) > new Date() ? "nominating" : "confirming";
     },
     async list() {
@@ -356,7 +357,7 @@ export const api = {
           count: B ? (e.noms || []).filter(n => n.nominee === uid).length : null,
           responded_at: B ? meta[uid]?.at || null : null, responded_via: B ? meta[uid]?.via || null : null, responded_by: B ? meta[uid]?.by || null : null }))
           .filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
-        return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, poll_id: e.poll_id || null, created_at: e.created_at,
+        return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, nominations_open: e.nominations_open || e.created_at, poll_id: e.poll_id || null, created_at: e.created_at,
           my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees,
           declined: Object.entries(e.answers || {}).filter(([, s]) => s === "declined").map(([u]) => u),
           my_status: ids.includes(db.me) ? (e.answers || {})[db.me] || "pending" : null, my_responded_at: (e.meta || {})[db.me]?.at || null };
@@ -379,7 +380,7 @@ export const api = {
     async create(f) {
       need(isAdmin(), "Only an administrator can start an election.");
       need(new Date(f.nominations_close) > new Date(), "Nominations must close in the future.");
-      const id = uuid(); db.elections = [...(db.elections || []), { id, seat: f.seat, details: f.details || "", nominations_close: f.nominations_close, status: "nominating", created_at: now(), noms: [], answers: {} }];
+      const id = uuid(); db.elections = [...(db.elections || []), { id, seat: f.seat, details: f.details || "", nominations_open: f.nominations_open || now(), nominations_close: f.nominations_close, status: "nominating", created_at: now(), noms: [], answers: {} }];
       save(); return wait(id);
     },
     async nominate(id, nominee) {

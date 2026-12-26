@@ -3486,6 +3486,7 @@ create table if not exists public.elections (
   seat              text not null check (length(trim(seat)) between 2 and 80),
   details           text not null default '' check (length(details) <= 2000),
   nominations_close timestamptz not null,
+  nominations_open  timestamptz not null default now(),
   status            text not null default 'nominating' check (status in ('nominating', 'voting', 'cancelled')),
   poll_id           uuid references public.polls(id) on delete set null,
   created_by        uuid references public.profiles(id) on delete set null default auth.uid(),
@@ -3510,6 +3511,8 @@ alter table public.election_nominees add column if not exists nominated_at times
 alter table public.election_nominees add column if not exists responded_at timestamptz;
 alter table public.election_nominees add column if not exists responded_by uuid references public.profiles(id) on delete set null;
 alter table public.election_nominees add column if not exists responded_via text check (responded_via in ('app', 'email', 'board'));
+alter table public.elections add column if not exists nominations_open timestamptz not null default now();
+alter table public.elections add column if not exists announce boolean not null default true;
 alter table public.elections enable row level security;
 alter table public.election_nominations enable row level security;
 alter table public.election_nominees enable row level security;
@@ -3522,6 +3525,7 @@ language sql stable security definer set search_path = public as $$
     when e.status = 'cancelled' then 'cancelled'
     when e.poll_id is not null then coalesce((select case when p.closed_early_at is not null or now() >= p.closes_at then 'closed' else 'voting' end
                                                 from public.polls p where p.id = e.poll_id), 'confirming')
+    when e.status = 'nominating' and now() < e.nominations_open then 'scheduled'
     when e.status = 'nominating' and now() < e.nominations_close then 'nominating'
     else 'confirming' end
 $$;
@@ -3533,7 +3537,7 @@ language sql stable security definer set search_path = public as $$
   from (
     select e.created_at, jsonb_build_object(
       'id', e.id, 'seat', e.seat, 'details', e.details, 'state', public.election_state(e),
-      'nominations_close', e.nominations_close, 'poll_id', e.poll_id, 'created_at', e.created_at,
+      'nominations_close', e.nominations_close, 'nominations_open', e.nominations_open, 'poll_id', e.poll_id, 'created_at', e.created_at,
       'my_nominee', (select n.nominee_id from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
       'my_status', (select n.status from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
       -- Who declined this election's nomination, so members see it when they pick that person.
@@ -3560,19 +3564,24 @@ $$;
 revoke all on function public.election_list() from public, anon;
 grant execute on function public.election_list() to authenticated;
 
-create or replace function public.election_create(p_seat text, p_details text, p_nominations_close timestamptz) returns uuid
+-- Nominations can be scheduled: they open at p_nominations_open (now if null), and the hourly job
+-- announces them by app and email at that time.
+drop function if exists public.election_create(text, text, timestamptz);
+drop function if exists public.election_create(text, text, timestamptz, timestamptz);
+create or replace function public.election_create(p_seat text, p_details text, p_nominations_close timestamptz, p_nominations_open timestamptz default null, p_announce boolean default true) returns uuid
 language plpgsql security definer set search_path = public as $$
-declare v_id uuid;
+declare v_id uuid; v_open timestamptz := greatest(coalesce(p_nominations_open, now()), now());
 begin
   if not public.is_admin() then raise exception 'Only an administrator can start an election.'; end if;
   if nullif(trim(coalesce(p_seat, '')), '') is null then raise exception 'Pick the board seat.'; end if;
-  if p_nominations_close is null or p_nominations_close <= now() then raise exception 'Nominations must close in the future.'; end if;
-  if exists (select 1 from public.elections e where lower(e.seat) = lower(trim(p_seat)) and public.election_state(e) in ('nominating', 'confirming', 'voting')) then
+  if p_nominations_close is null or p_nominations_close <= v_open then raise exception 'Nominations must close after they open.'; end if;
+  if p_nominations_open > now() + interval '1 year' then raise exception 'Check the start date: it is more than a year away.'; end if;
+  if exists (select 1 from public.elections e where lower(e.seat) = lower(trim(p_seat)) and public.election_state(e) in ('scheduled', 'nominating', 'confirming', 'voting')) then
     raise exception 'There is already an election under way for %.', trim(p_seat);
   end if;
-  insert into public.elections(seat, details, nominations_close) values (trim(p_seat), left(coalesce(p_details, ''), 2000), p_nominations_close)
+  insert into public.elections(seat, details, nominations_open, nominations_close, announce) values (trim(p_seat), left(coalesce(p_details, ''), 2000), v_open, p_nominations_close, coalesce(p_announce, true))
   returning id into v_id;
-  perform public.log_action('election.created', jsonb_build_object('seat', trim(p_seat), 'nominations_close', p_nominations_close));
+  perform public.log_action('election.created', jsonb_build_object('seat', trim(p_seat), 'nominations_open', v_open, 'nominations_close', p_nominations_close));
   return v_id;
 end $$;
 
@@ -3612,7 +3621,7 @@ begin
   end if;
   if p_answer = 'accepted' then
     select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
-     where n.user_id = auth.uid() and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
+     where n.user_id = auth.uid() and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('scheduled', 'nominating', 'confirming', 'voting') limit 1;
     if other is not null then raise exception 'You already accepted the nomination for %. By-Law 10, Sec. 2 allows only one position. Decline that one first.', other; end if;
   end if;
   update public.election_nominees set status = p_answer, responded_at = now(), responded_by = auth.uid(),
@@ -3641,7 +3650,7 @@ begin
   if p_status = 'accepted' then
     -- By-Law 10, Sec. 2: a member may not be nominated for more than one Executive Board position.
     select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
-     where n.user_id = p_user and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
+     where n.user_id = p_user and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('scheduled', 'nominating', 'confirming', 'voting') limit 1;
     if other is not null then raise exception 'Already an accepted nominee for %. By-Law 10, Sec. 2 allows only one position.', other; end if;
   end if;
   insert into public.election_nominees(election_id, user_id, status, responded_at, responded_by, responded_via)
@@ -3700,7 +3709,7 @@ begin
 end $$;
 
 do $$ declare f text; begin
-  foreach f in array array['election_create(text, text, timestamptz)', 'election_nominate(uuid, uuid)', 'election_set_nominee(uuid, uuid, text)',
+  foreach f in array array['election_create(text, text, timestamptz, timestamptz, boolean)', 'election_nominate(uuid, uuid)', 'election_set_nominee(uuid, uuid, text)',
                            'election_close_nominations(uuid)', 'election_open_vote(uuid, timestamptz)', 'election_cancel(uuid)'] loop
     execute 'revoke all on function public.' || f || ' from public, anon';
     execute 'grant execute on function public.' || f || ' to authenticated';
