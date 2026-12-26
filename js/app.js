@@ -3767,10 +3767,13 @@ const adminOnly = title => ({ title, back: true, body: html`<div class="err">Adm
 async function viewAdmin() {
   if (!isBoard()) return { title: "Admin", back: true, body: html`<div class="err">Board members only.</div>` };
   const A = isAdmin();
-  const [members, reqs, pending, roster, dues] = await Promise.all([
+  const [members, reqs, pending, roster, dues, invites] = await Promise.all([
     api.admin.members().catch(() => []), api.inviteRequests.list().catch(() => []),
-    A ? api.posts.pending().catch(() => []) : [], A ? api.roster.list().catch(() => []) : [], A ? api.dues.status().catch(() => null) : null]);
+    A ? api.posts.pending().catch(() => []) : [], A ? api.roster.list().catch(() => []) : [], A ? api.dues.status().catch(() => null) : null, api.admin.invites().catch(() => [])]);
   const reqWait = reqs.filter(r => r.status === "pending").length;
+  // Named invites nobody has used yet. Invites sent from the union's list are already shown with that person.
+  const listCodes = new Set(roster.map(r => r.invite_code).filter(Boolean));
+  const invited = invites.filter(i => i.full_name && !i.used_by && !i.revoked && (!i.expires_at || new Date(i.expires_at) > new Date()) && !listCodes.has(i.code));
   const offDues = dues?.loaded ? members.filter(m => m.active && dues.accounts?.[m.id]?.status === "not_found").length : 0;
   const s = (n, one, many) => n === 1 ? one : many.replace("#", n);
   const todo = [
@@ -3782,6 +3785,7 @@ async function viewAdmin() {
     ...members.map(m => ({ name: m.full_name, sub: [m.preferred_name ? "Goes by " + m.preferred_name : "", typeLabel(m), m.active ? "" : "Turned off", m.badge_number ? "#" + m.badge_number : ""].filter(Boolean).join(" · "),
       href: "#/admin/member/" + m.id, find: [m.full_name, m.preferred_name, m.email, m.badge_number].join(" ") })),
     ...roster.filter(r => !r.joined_id).map(r => ({ name: r.full_name, sub: "Hasn't joined the app yet" + (r.unit ? " · " + r.unit : ""), href: "#/admin/person/" + r.id, find: [r.full_name, r.email, r.unit].join(" ") })),
+    ...invited.map(i => ({ name: i.full_name, sub: "Invited " + fmtDay(i.created_at) + ", hasn't joined yet" + (i.badge_number ? " · #" + i.badge_number : ""), href: "#/admin/invites", find: [i.full_name, i.email, i.badge_number].join(" ") })),
   ].sort((a, b) => a.name.localeCompare(b.name));
   const big = (href, label, sub, n = 0) => html`<a class="big-btn" href="${href}"><b>${label}${n ? html` <span class="badge b-rejected">${n}</span>` : ""}</b><span>${sub}</span></a>`;
   return {
@@ -3792,7 +3796,7 @@ async function viewAdmin() {
       <div class="card"><h2 style="margin-top:0">Find a member</h2>
         <input id="fm" type="search" placeholder="Type a name, badge or email" autocomplete="off" aria-label="Find a member">
         <div id="fmr" class="list" style="margin-top:6px"></div>
-        <p class="small muted" id="fmh" style="margin:8px 0 0">${A ? "Finds everyone in the union, including members who haven't joined the app." : "Finds everyone who has joined the app."} Tap a name to see their page.</p></div>
+        <p class="small muted" id="fmh" style="margin:8px 0 0">${A ? "Finds everyone in the union, including members who haven't joined the app and people who were invited." : "Finds everyone who has joined the app, and people who were invited."} Tap a name to see their page.</p></div>
       <div class="big-btns">
         ${big("#/admin/members", "Members", "Everyone, and their account")}
         ${big("#/admin/invites", "Invites", "Invite someone or answer requests", reqWait)}
@@ -3805,7 +3809,8 @@ async function viewAdmin() {
       const box = $("#fmr", root);
       $("#fm", root).oninput = e => {
         const q = e.target.value.trim().toLowerCase();
-        const hits = q ? people.filter(p => p.find.toLowerCase().includes(q)) : [];
+        const words = q.split(/[\s,]+/).filter(Boolean);   // any order: "Smith John" and "Smith, John" find John Smith
+        const hits = q ? people.filter(p => { const f = p.find.toLowerCase(); return words.every(w => f.includes(w)); }) : [];
         box.innerHTML = rend(q ? (hits.length ? html`${hits.slice(0, 25).map(p => html`<a class="item" href="${p.href}"><div class="grow"><b>${p.name}</b><div class="small muted">${p.sub}</div></div>${I.chev}</a>`)}${hits.length > 25 ? html`<p class="small muted">${hits.length - 25} more. Type more of the name.</p>` : ""}`
           : html`<p class="muted" style="margin:6px 0 0">No one matches "${e.target.value.trim()}".</p>`) : "");
         $("#fmh", root).hidden = !!q;
