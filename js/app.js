@@ -172,6 +172,7 @@ async function boot() {
   const linkErr = /error_code=otp_expired|error=access_denied/.test(location.hash);
   const voteId = new URLSearchParams(location.search).get("vote");
   const bvoteId = new URLSearchParams(location.search).get("bvote");
+  const electionId = new URLSearchParams(location.search).get("election");
   const joinCode = (new URLSearchParams(location.search).get("join") || "").trim().toUpperCase();
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
   // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
@@ -187,7 +188,7 @@ async function boot() {
     if (!was || event === "SIGNED_IN" || event === "USER_UPDATED") { await loadMe(); render(); }
   });
   // Show the last Home screen right away while fresh data loads.
-  if (S.session && !DEMO && /^(#?\/?|#\/home)$/.test(location.hash) && !voteId && !bvoteId) {
+  if (S.session && !DEMO && /^(#?\/?|#\/home)$/.test(location.hash) && !voteId && !bvoteId && !electionId) {
     try { const c = JSON.parse(localStorage.getItem(HOME_CACHE) || "null"); if (c && c.uid === S.session.user?.id && Date.now() - c.at < 30 * 864e5) app.innerHTML = c.html; } catch {}
   }
   if (S.session) await loadMe();
@@ -198,6 +199,7 @@ async function boot() {
   // Arriving from an emailed voting link: open that vote.
   if (voteId && /^[0-9a-f-]{8,40}$/i.test(voteId)) history.replaceState(null, "", location.pathname + "#/votes/" + voteId);
   else if (bvoteId && /^[0-9a-f-]{8,40}$/i.test(bvoteId)) history.replaceState(null, "", location.pathname + "#/bvotes/" + bvoteId);
+  else if (electionId && /^[0-9a-f-]{8,40}$/i.test(electionId)) history.replaceState(null, "", location.pathname + "#/elections/" + electionId);
   else if (linkErr) history.replaceState(null, "", location.pathname + "#/votes");
   addEventListener("hashchange", render);
   addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") logOpen(); });
@@ -276,6 +278,7 @@ function demoBar() {
 const ROUTES = [
   [/^#?\/?$/, () => viewHome()], [/^#\/home$/, () => viewHome()],
   [/^#\/bargain$/, () => viewBargain()], [/^#\/bargain\/review$/, () => viewBargainReview()], [/^#\/surveys$/, () => viewSurveys()], [/^#\/surveys\/new$/, () => viewSurveyEdit()], [/^#\/surveys\/(.+)\/edit$/, m => viewSurveyEdit(m[1])], [/^#\/surveys\/(.+)\/results$/, m => viewSurveyResults(m[1])], [/^#\/surveys\/(.+)$/, m => viewSurvey(m[1])],
+  [/^#\/elections\/new$/, () => viewElectionNew()], [/^#\/elections\/([\w-]+)$/, m => viewElection(m[1])],
   [/^#\/votes$/, () => viewVotes()], [/^#\/votes\/new$/, () => viewNewPoll()], [/^#\/votes\/(.+)$/, m => viewPoll(m[1])],
   [/^#\/ask(\/.*)?$/, () => { location.replace("#/docs"); return { title: "", body: "" }; }], [/^#\/admin\/ask$/, () => viewAskSetup()],
   [/^#\/board$/, () => viewThreads()], [/^#\/board\/(.+)$/, m => viewThread(m[1])],
@@ -1090,7 +1093,8 @@ async function viewBargainReview() {
 }
 
 async function viewVotes() {
-  const polls = await api.polls.list();
+  const [polls, elections] = await Promise.all([api.polls.list(), api.elections.list().catch(() => [])]);
+  const liveEl = elections.filter(e => ["nominating", "confirming", "voting"].includes(e.state));
   const group = st => polls.filter(p => p.status === st);
   const card = p => html`<a class="card tap" href="#/votes/${p.id}">
       <div class="meta">${statusBadge(p.status)}${p.my_receipt ? html`<span class="badge b-open">${I.check} You voted</span>` : p.status === "open" ? html`<span class="badge b-rejected">Your vote needed</span>` : ""}</div>
@@ -1101,8 +1105,113 @@ async function viewVotes() {
   return {
     body: html`
       <div class="secret-seal">${I.shield}<div><b>Secret ballot.</b> The app records <i>that</i> you voted, never <i>how</i>. Results are hidden from everyone, including the board, until voting closes. <a href="#/about">How it works</a></div></div>
-      ${isAdmin() ? html`<a class="btn btn-primary btn-block" href="#/votes/new">+ Create a new vote</a>` : ""}
+      ${isAdmin() ? html`<div class="btn-row"><a class="btn btn-primary grow" href="#/votes/new">+ Create a new vote</a><a class="btn btn-ghost grow" href="#/elections/new">+ Fill an open board seat</a></div>` : ""}
+      ${liveEl.length ? html`<div class="section-title"><h2>Board elections</h2></div>${liveEl.map(electionCard)}` : ""}
       ${polls.length ? html`${sec("Open now", group("open"))}${sec("Coming up", group("upcoming"))}${sec("Past votes", group("closed"))}` : html`<div class="empty">No votes yet. You'll be notified when one opens.</div>`}`
+  };
+}
+
+// =====================================================================
+//  ELECTIONS (open board seat: nominations → board confirms → secret-ballot vote)
+// =====================================================================
+const EL_STATE = { nominating: "Nominations open", confirming: "Board confirming nominees", voting: "Voting open", closed: "Closed", cancelled: "Cancelled" };
+const elBadge = s => html`<span class="badge ${s === "nominating" || s === "voting" ? "b-open" : s === "confirming" ? "b-gold" : "b-closed"}">${EL_STATE[s] || s}</span>`;
+const electionCard = e => html`<a class="card tap" href="#/elections/${e.id}"><div class="meta">${elBadge(e.state)}${e.state === "nominating" && !e.my_nominee ? html`<span class="badge b-rejected">Nominate someone</span>` : ""}</div>
+  <h2>${e.seat}</h2><div class="small muted">${e.state === "nominating" ? `Nominations close ${fmtDate(e.nominations_close)} · in ${until(e.nominations_close)}` : e.state === "confirming" ? "Nominations closed. The board is confirming who accepted." : e.state === "voting" ? "Tap to vote" : ""}</div></a>`;
+function nextFivePm(days) { const d = new Date(Date.now() + days * 864e5); d.setHours(17, 0, 0, 0); return d; }
+function viewElectionNew() {
+  if (!isAdmin()) return { title: "Fill an open seat", back: true, body: html`<div class="err">Only administrators can start an election.</div>` };
+  return {
+    title: "Fill an open board seat", back: true,
+    body: html`<form class="card" id="f">
+      <p class="small muted" style="margin-top:0">Step 1 of 3. Members nominate someone, or themselves. Next, the board confirms who accepts. Then a secret-ballot vote opens for all members.</p>
+      <label for="seat">Seat</label><select id="seat" required>${BOARD_TITLES.map(t => html`<option>${t}</option>`)}<option value="">Other…</option></select>
+      <input id="seatOther" maxlength="80" placeholder="Seat name" hidden style="margin-top:6px">
+      <label for="det">Details <span class="muted">(optional)</span></label><textarea id="det" maxlength="2000" placeholder="Why the seat is open, the term, and anything nominees should know."></textarea>
+      <label for="nc">Nominations close</label><input id="nc" type="datetime-local" required value="${localInput(nextFivePm(14))}">
+      <div class="hint">Usually two weeks, so every shift can take part.</div>
+      ${C.vapidPublicKey ? html`<label class="check"><input type="checkbox" id="push" checked> Notify all members by app and email</label>` : ""}
+      <div class="note small">Nominees must be members in good standing. A member may be an accepted nominee for only one board position (By-Law 10).</div>
+      <button class="btn btn-primary btn-block">Open nominations</button></form>`,
+    mount(root) {
+      $("#seat", root).onchange = e => { $("#seatOther", root).hidden = !!e.target.value; };
+      $("#f", root).onsubmit = async e => {
+        e.preventDefault();
+        const seat = $("#seat", root).value || $("#seatOther", root).value.trim();
+        if (!seat) return toast("Enter the seat name.");
+        const close = new Date($("#nc", root).value);
+        if (!await confirmBox("Open nominations?", `Members can nominate someone for ${seat} until ${fmtDate(close.toISOString())}.`, "Open nominations")) return;
+        try {
+          const id = await busy(e.submitter, () => api.elections.create({ seat, details: $("#det", root).value.trim(), nominations_close: close.toISOString() }));
+          if ($("#push", root)?.checked) api.push.notify("election_open", id).catch(() => {});
+          toast("Nominations are open"); location.hash = "#/elections/" + id;
+        } catch (err) { toast(err.message); }
+      };
+    }
+  };
+}
+async function viewElection(id) {
+  const e = (await api.elections.list()).find(x => x.id === id);
+  if (!e) return { title: "Election", back: true, body: html`<div class="empty">This election wasn't found.</div>` };
+  const B = isBoard(), A = isAdmin();
+  const people = [...S.names.values()].filter(n => n.full_name).sort((a, b) => a.full_name.localeCompare(b.full_name));
+  const nameFor = uid => S.names.get(uid)?.full_name || "a member";
+  const accepted = e.nominees.filter(n => n.status === "accepted");
+  const canEdit = B && ["nominating", "confirming"].includes(e.state);
+  const ANS = { pending: "Not asked yet", accepted: "Accepted", declined: "Declined" };
+  return {
+    title: "Board election", back: true,
+    body: html`<div class="card"><div class="meta">${elBadge(e.state)}</div><h1 style="margin:6px 0">${e.seat}</h1>
+        ${e.details ? html`<p style="white-space:pre-wrap">${e.details}</p>` : ""}
+        <ol class="small muted" style="margin:8px 0 0;padding-left:18px">
+          <li${e.state === "nominating" ? ' style="font-weight:700;color:inherit"' : ""}>Nominations${e.state === "nominating" ? ` close ${fmtDate(e.nominations_close)}` : " closed"}</li>
+          <li${e.state === "confirming" ? ' style="font-weight:700;color:inherit"' : ""}>The board confirms who accepts</li>
+          <li${e.state === "voting" ? ' style="font-weight:700;color:inherit"' : ""}>Secret-ballot vote, usually one week</li></ol></div>
+      ${e.state === "nominating" ? html`<form class="card" id="nomF"><h2 style="margin-top:0">Your nomination</h2>
+          ${e.my_nominee ? html`<p class="small">${I.check} You nominated <b>${nameFor(e.my_nominee)}</b>. You can change it until nominations close.</p>` : ""}
+          <label for="nom">Nominate</label><select id="nom" required><option value="">Choose a member…</option><option value="${S.me.id}" ${e.my_nominee === S.me.id ? "selected" : ""}>Myself (${S.me.full_name})</option>
+            ${people.filter(n => n.id !== S.me.id).map(n => html`<option value="${n.id}" ${e.my_nominee === n.id ? "selected" : ""}>${n.full_name}</option>`)}</select>
+          <div class="hint">Nominees must be members in good standing. A nomination doesn't need a second (By-Law 10). The board will ask the person if they accept.</div>
+          <button class="btn btn-primary btn-block">${e.my_nominee ? "Change my nomination" : "Submit nomination"}</button></form>` : ""}
+      ${e.state === "confirming" && !B ? html`<div class="card"><p style="margin:0">Nominations are closed. The board is confirming who accepted. You'll be notified when voting opens.</p></div>` : ""}
+      ${(e.state === "voting" || e.state === "closed") && e.poll_id ? html`<div class="card"><h2 style="margin-top:0">Nominees</h2><p>${accepted.map(n => n.name).join(", ") || "None"}</p>
+          <a class="btn btn-gold btn-block" href="#/votes/${e.poll_id}">${e.state === "voting" ? "Go to the vote" : "See the result"}</a>
+          ${e.state === "closed" && B ? html`<p class="small muted" style="margin:10px 0 0">An administrator gives the winner the ${e.seat} title under <b>More → Admin panel → Members</b>, and removes it from the previous holder.</p>` : ""}</div>` : ""}
+      ${B && e.state !== "cancelled" ? html`<section class="board-zone" aria-label="Board only"><div class="board-zone-head">${I.lock}<b>Board only</b><span class="grow">Nominations and answers</span></div>
+        <div class="card"><h2 style="margin-top:0">Nominees</h2>
+          ${e.nominees.length ? html`<div class="list">${e.nominees.map(n => html`<div class="item" style="flex-wrap:wrap"><div class="grow"><b>${n.name}</b><div class="small muted">${n.count ?? 0} nomination${n.count === 1 ? "" : "s"} · ${ANS[n.status]}</div></div>
+              ${canEdit ? html`<div class="btn-row" style="width:100%;margin-top:6px"><button class="btn btn-sm ${n.status === "accepted" ? "btn-primary" : "btn-ghost"}" data-ans="accepted" data-u="${n.user_id}">${I.check} Accepted</button><button class="btn btn-sm ${n.status === "declined" ? "btn-danger" : "btn-ghost"}" data-ans="declined" data-u="${n.user_id}">Declined</button></div>` : ""}</div>`)}</div>`
+          : html`<p class="small muted">No nominations yet.</p>`}
+          ${canEdit ? html`<label for="addN" style="margin-top:12px">Add a nominee</label><div class="row" style="gap:6px"><select id="addN" class="grow"><option value="">Choose a member…</option>${people.map(n => html`<option value="${n.id}">${n.full_name}</option>`)}</select><button class="btn btn-sm btn-ghost" id="addNb">Add</button></div>` : ""}
+          <p class="small muted" style="margin:10px 0 0">Members don't see nomination counts, or anyone who hasn't accepted. Ask each nominee, then mark their answer.</p></div>
+        ${A && e.state === "nominating" ? html`<button class="btn btn-ghost btn-block" id="closeNom">Close nominations now</button>` : ""}
+        ${A && e.state === "confirming" ? html`<form class="card" id="openF"><h2 style="margin-top:0">Open the vote</h2>
+            <p class="small">${accepted.length ? html`The ballot will list: <b>${accepted.map(n => n.name).join(", ")}</b>${accepted.length === 1 ? " and Abstain (uncontested)" : ""}.` : "Mark at least one nominee as accepted first."}</p>
+            <label for="vc">Voting closes</label><input id="vc" type="datetime-local" required value="${localInput(nextFivePm(7))}">
+            <div class="hint">Usually one week, so every shift can vote.</div>
+            ${C.vapidPublicKey ? html`<label class="check"><input type="checkbox" id="vpush" checked> Notify all members by app and email</label>` : ""}
+            <button class="btn btn-primary btn-block" ${accepted.length ? "" : "disabled"}>Open the secret-ballot vote</button></form>` : ""}
+        ${A && e.state !== "voting" && e.state !== "closed" ? html`<button class="btn btn-ghost btn-block" id="cancelEl" style="margin-top:8px">Cancel this election</button>` : ""}
+      </section>` : ""}`,
+    mount(root) {
+      $("#nomF", root)?.addEventListener("submit", async ev => {
+        ev.preventDefault(); const v = $("#nom", root).value; if (!v) return;
+        try { await busy(ev.submitter, () => api.elections.nominate(id, v)); toast("Nomination saved: " + nameFor(v)); render(); } catch (err) { toast(err.message); }
+      });
+      $$("[data-ans]", root).forEach(b => b.onclick = () => busy(b, () => api.elections.setNominee(id, b.dataset.u, b.dataset.ans)).then(render).catch(err => toast(err.message, 6000)));
+      $("#addNb", root)?.addEventListener("click", ev => { const v = $("#addN", root).value; if (!v) return; busy(ev.currentTarget, () => api.elections.setNominee(id, v, "pending")).then(render).catch(err => toast(err.message)); });
+      $("#closeNom", root)?.addEventListener("click", async () => { if (await confirmBox("Close nominations now?", "Members won't be able to nominate anyone else.", "Close nominations")) { await api.elections.closeNominations(id); render(); } });
+      $("#openF", root)?.addEventListener("submit", async ev => {
+        ev.preventDefault(); const close = new Date($("#vc", root).value);
+        if (!await confirmBox("Open the vote?", `A secret-ballot vote for ${e.seat} opens now and closes ${fmtDate(close.toISOString())}. The nominee list can't change after this.`, "Open the vote")) return;
+        try {
+          const pid = await busy(ev.submitter, () => api.elections.openVote(id, close.toISOString()));
+          if ($("#vpush", root)?.checked) api.push.notify("poll", pid).catch(() => {});
+          toast("Voting is open"); location.hash = "#/votes/" + pid;
+        } catch (err) { toast(err.message, 6000); }
+      });
+      $("#cancelEl", root)?.addEventListener("click", async () => { if (await confirmBox("Cancel this election?", "Nominations stop and it's removed from the Votes tab.", "Cancel election", true)) { await api.elections.cancel(id); location.hash = "#/votes"; } });
+    }
   };
 }
 

@@ -195,6 +195,18 @@ Deno.serve(async (req) => {
           later ? `Voting opens ${detroit(p.opens_at)} and closes ${detroit(p.closes_at)}.` : `Voting closes ${detroit(p.closes_at)}.`,
           "Tap the button to open the vote in the Member Hub. Your ballot is secret, and you can vote once."],
         button: { label: "Open the vote", url: APP_URL + "?vote=" + id } } };
+    } else if (type === "election_open") {
+      // Nominations just opened for a board seat. Goes to every member, by app and email.
+      if (!isAdmin) return json({ error: "Not allowed" }, 403);
+      const { data: e } = await db.from("elections").select("seat, created_by, created_at, nominations_close").eq("id", id).single();
+      if (!e || e.created_by !== me.id || !recent(e.created_at)) return json({ error: "Not allowed" }, 403);
+      msg = { title: "🗳️ Nominations open: " + short(e.seat, 60), body: "Nominate a member, or yourself, by " + detroit(e.nominations_close) + ".", url: "#/elections/" + id, tag: "election-" + id };
+      const { data: all } = await db.from("profiles").select("email").eq("active", true).neq("id", me.id);
+      mail = { to: (all ?? []).map((x: { email: string | null }) => x.email ?? ""), key: "election_open:" + id, m: {
+        subject: "Nominations open: " + short(e.seat, 80),
+        lines: ["Nominations are open for " + e.seat, `The ${e.seat} seat on the board is open. Nominate a member in good standing, or yourself, by ${detroit(e.nominations_close)}. A nomination doesn't need a second.`,
+          "Once nominations close, the board confirms who accepts. Then a secret-ballot vote opens for everyone."],
+        button: { label: "Make a nomination", url: APP_URL + "?election=" + id } } };
     } else if (type === "survey") {
       if (!isBoard) return json({ error: "Not allowed" }, 403);
       const { data: v } = await db.from("surveys").select("title, status").eq("id", id).single();

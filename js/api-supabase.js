@@ -182,6 +182,16 @@ export const api = {
     async voters(id) { return check(await sb.rpc("poll_voter_list", { p_id: id })); }
   },
 
+  elections: {
+    async list() { return check(await sb.rpc("election_list")) || []; },
+    async create(f) { return check(await sb.rpc("election_create", { p_seat: f.seat, p_details: f.details, p_nominations_close: f.nominations_close })); },
+    async nominate(id, nominee) { check(await sb.rpc("election_nominate", { p_id: id, p_nominee: nominee })); },
+    async setNominee(id, user, status) { check(await sb.rpc("election_set_nominee", { p_id: id, p_user: user, p_status: status })); },
+    async closeNominations(id) { check(await sb.rpc("election_close_nominations", { p_id: id })); },
+    async openVote(id, closes) { return check(await sb.rpc("election_open_vote", { p_id: id, p_closes_at: closes })); },
+    async cancel(id) { check(await sb.rpc("election_cancel", { p_id: id })); }
+  },
+
   threads: {
     async list() { return check(await sb.from("threads").select("*").order("last_activity_at", { ascending: false })); },
     async create(subject, body, to) {

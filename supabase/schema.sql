@@ -3403,3 +3403,181 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.vote_is_verified(text, uuid) from public, anon;
 grant execute on function public.vote_is_verified(text, uuid) to authenticated;
+
+-- =====================================================================
+-- 32. ELECTIONS FOR AN OPEN BOARD SEAT
+-- An administrator opens nominations (usually 2 weeks). Members nominate a
+-- member, or themselves (By-Law 10: no second needed). The board asks each
+-- nominee and marks who accepted. An administrator then opens a secret-ballot
+-- vote (usually 1 week) with the accepted nominees as the choices. The vote
+-- is an ordinary member vote, so it gets the same secrecy, emails and results.
+-- The board gives the winner the title by hand (Members screen).
+-- =====================================================================
+create table if not exists public.elections (
+  id                uuid primary key default gen_random_uuid(),
+  seat              text not null check (length(trim(seat)) between 2 and 80),
+  details           text not null default '' check (length(details) <= 2000),
+  nominations_close timestamptz not null,
+  status            text not null default 'nominating' check (status in ('nominating', 'voting', 'cancelled')),
+  poll_id           uuid references public.polls(id) on delete set null,
+  created_by        uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at        timestamptz not null default now()
+);
+-- One nomination per member per election (they can change it until nominations close).
+create table if not exists public.election_nominations (
+  election_id  uuid not null references public.elections(id) on delete cascade,
+  nominator_id uuid not null references public.profiles(id) on delete cascade,
+  nominee_id   uuid not null references public.profiles(id) on delete cascade,
+  primary key (election_id, nominator_id)
+);
+-- The board's record of whether each nominee accepted.
+create table if not exists public.election_nominees (
+  election_id uuid not null references public.elections(id) on delete cascade,
+  user_id     uuid not null references public.profiles(id) on delete cascade,
+  status      text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
+  primary key (election_id, user_id)
+);
+alter table public.elections enable row level security;
+alter table public.election_nominations enable row level security;
+alter table public.election_nominees enable row level security;
+-- No policies: everything goes through the functions below.
+
+-- nominating → confirming (nominations closed, board confirming) → voting → closed; or cancelled.
+create or replace function public.election_state(e public.elections) returns text
+language sql stable security definer set search_path = public as $$
+  select case
+    when e.status = 'cancelled' then 'cancelled'
+    when e.poll_id is not null then coalesce((select case when p.closed_early_at is not null or now() >= p.closes_at then 'closed' else 'voting' end
+                                                from public.polls p where p.id = e.poll_id), 'confirming')
+    when e.status = 'nominating' and now() < e.nominations_close then 'nominating'
+    else 'confirming' end
+$$;
+
+create or replace function public.election_list() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_member() then '[]'::jsonb
+    else coalesce(jsonb_agg(x.j order by x.created_at desc), '[]'::jsonb) end
+  from (
+    select e.created_at, jsonb_build_object(
+      'id', e.id, 'seat', e.seat, 'details', e.details, 'state', public.election_state(e),
+      'nominations_close', e.nominations_close, 'poll_id', e.poll_id, 'created_at', e.created_at,
+      'my_nominee', (select n.nominee_id from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
+      -- Members see only accepted nominees. The board also sees everyone nominated, how many nominations each got, and their answer.
+      'nominees', (select coalesce(jsonb_agg(jsonb_build_object(
+            'user_id', u.id, 'name', u.full_name, 'status', coalesce(en.status, 'pending'),
+            'count', case when public.is_board() then (select count(*) from public.election_nominations n where n.election_id = e.id and n.nominee_id = u.id) end)
+          order by u.full_name), '[]'::jsonb)
+         from (select nominee_id as id from public.election_nominations where election_id = e.id
+               union select user_id from public.election_nominees where election_id = e.id) ids
+         join public.profiles u on u.id = ids.id
+         left join public.election_nominees en on en.election_id = e.id and en.user_id = u.id
+         where public.is_board() or en.status = 'accepted')) as j
+    from public.elections e
+    where e.created_at > now() - interval '2 years'
+  ) x
+$$;
+revoke all on function public.election_list() from public, anon;
+grant execute on function public.election_list() to authenticated;
+
+create or replace function public.election_create(p_seat text, p_details text, p_nominations_close timestamptz) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_id uuid;
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can start an election.'; end if;
+  if nullif(trim(coalesce(p_seat, '')), '') is null then raise exception 'Pick the board seat.'; end if;
+  if p_nominations_close is null or p_nominations_close <= now() then raise exception 'Nominations must close in the future.'; end if;
+  if exists (select 1 from public.elections e where lower(e.seat) = lower(trim(p_seat)) and public.election_state(e) in ('nominating', 'confirming', 'voting')) then
+    raise exception 'There is already an election under way for %.', trim(p_seat);
+  end if;
+  insert into public.elections(seat, details, nominations_close) values (trim(p_seat), left(coalesce(p_details, ''), 2000), p_nominations_close)
+  returning id into v_id;
+  perform public.log_action('election.created', jsonb_build_object('seat', trim(p_seat), 'nominations_close', p_nominations_close));
+  return v_id;
+end $$;
+
+create or replace function public.election_nominate(p_id uuid, p_nominee uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare e public.elections;
+begin
+  if not public.is_member() then raise exception 'Only active members can nominate.'; end if;
+  select * into e from public.elections where id = p_id;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) <> 'nominating' then raise exception 'Nominations are closed.'; end if;
+  if not exists (select 1 from public.profiles where id = p_nominee and active) then raise exception 'Pick an active member.'; end if;
+  insert into public.election_nominations(election_id, nominator_id, nominee_id) values (p_id, auth.uid(), p_nominee)
+  on conflict (election_id, nominator_id) do update set nominee_id = excluded.nominee_id;
+end $$;
+
+-- The board records a nominee's answer, or adds a nominee. p_status: pending, accepted or declined.
+create or replace function public.election_set_nominee(p_id uuid, p_user uuid, p_status text) returns void
+language plpgsql security definer set search_path = public as $$
+declare e public.elections; other text;
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  if p_status not in ('pending', 'accepted', 'declined') then raise exception 'Unknown answer.'; end if;
+  select * into e from public.elections where id = p_id;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) not in ('nominating', 'confirming') then raise exception 'The nominee list is locked once voting opens.'; end if;
+  if not exists (select 1 from public.profiles where id = p_user and active) then raise exception 'Pick an active member.'; end if;
+  if p_status = 'accepted' then
+    -- By-Law 10, Sec. 2: a member may not be nominated for more than one Executive Board position.
+    select x.seat into other from public.election_nominees n join public.elections x on x.id = n.election_id
+     where n.user_id = p_user and n.status = 'accepted' and x.id <> p_id and public.election_state(x) in ('nominating', 'confirming', 'voting') limit 1;
+    if other is not null then raise exception 'Already an accepted nominee for %. By-Law 10, Sec. 2 allows only one position.', other; end if;
+  end if;
+  insert into public.election_nominees(election_id, user_id, status) values (p_id, p_user, p_status)
+  on conflict (election_id, user_id) do update set status = excluded.status;
+  perform public.log_action('election.nominee', jsonb_build_object('seat', e.seat, 'nominee', (select full_name from public.profiles where id = p_user), 'status', p_status));
+end $$;
+
+create or replace function public.election_close_nominations(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can close nominations.'; end if;
+  update public.elections set nominations_close = now() where id = p_id and status = 'nominating' and nominations_close > now();
+end $$;
+
+-- Opens the secret-ballot vote with the accepted nominees. Returns the vote's id.
+create or replace function public.election_open_vote(p_id uuid, p_closes_at timestamptz) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare e public.elections; names text[]; v_poll uuid;
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can open the vote.'; end if;
+  select * into e from public.elections where id = p_id for update;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) <> 'confirming' then raise exception 'Close nominations before opening the vote.'; end if;
+  select array_agg(u.full_name order by u.full_name) into names
+    from public.election_nominees n join public.profiles u on u.id = n.user_id
+   where n.election_id = p_id and n.status = 'accepted' and u.active;
+  if coalesce(cardinality(names), 0) = 0 then raise exception 'Mark at least one nominee as accepted first.'; end if;
+  if cardinality(names) > 9 then raise exception 'A vote can list at most 9 nominees.'; end if;
+  v_poll := public.create_poll('Election: ' || e.seat,
+    'Secret ballot to fill the ' || e.seat || ' seat. Nominees: ' || array_to_string(names, ', ') || '.'
+      || case when cardinality(names) = 1 then ' Uncontested: choose the nominee or Abstain.' else '' end
+      || case when e.details <> '' then E'\n\n' || e.details else '' end,
+    case when cardinality(names) = 1 then names || array['Abstain'] else names end,
+    now(), p_closes_at);
+  update public.elections set poll_id = v_poll, status = 'voting' where id = p_id;
+  return v_poll;
+end $$;
+
+create or replace function public.election_cancel(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare e public.elections;
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can cancel an election.'; end if;
+  select * into e from public.elections where id = p_id;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) = 'voting' then raise exception 'Voting is open. Close or delete the vote first.'; end if;
+  update public.elections set status = 'cancelled' where id = p_id;
+  perform public.log_action('election.cancelled', jsonb_build_object('seat', e.seat));
+end $$;
+
+do $$ declare f text; begin
+  foreach f in array array['election_create(text, text, timestamptz)', 'election_nominate(uuid, uuid)', 'election_set_nominee(uuid, uuid, text)',
+                           'election_close_nominations(uuid)', 'election_open_vote(uuid, timestamptz)', 'election_cancel(uuid)'] loop
+    execute 'revoke all on function public.' || f || ' from public, anon';
+    execute 'grant execute on function public.' || f || ' to authenticated';
+  end loop;
+end $$;
+revoke all on function public.election_state(public.elections) from public, anon, authenticated;

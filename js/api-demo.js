@@ -339,6 +339,49 @@ export const api = {
       db.surveyTakers.push({ survey_id: id, user_id: db.me }); db.surveyAnswers.push({ survey_id: id, answers }); save(); },
     async responses(id) { this._d(); need(isBoard(), "Board members only."); return wait(db.surveyAnswers.filter(x => x.survey_id === id).map(x => x.answers)); }
   },
+  elections: {
+    _st(e) {
+      if (e.status === "cancelled") return "cancelled";
+      if (e.poll_id) { const p = db.polls.find(x => x.id === e.poll_id); if (!p) return "confirming"; return p.closed_early_at || new Date(p.closes_at) <= new Date() ? "closed" : "voting"; }
+      return new Date(e.nominations_close) > new Date() ? "nominating" : "confirming";
+    },
+    async list() {
+      const B = isBoard();
+      return wait((db.elections || []).slice().reverse().map(e => {
+        const ids = [...new Set([...(e.noms || []).map(n => n.nominee), ...Object.keys(e.answers || {})])];
+        const nominees = ids.map(uid => ({ user_id: uid, name: db.profiles.find(p => p.id === uid)?.full_name || "Member", status: (e.answers || {})[uid] || "pending",
+          count: B ? (e.noms || []).filter(n => n.nominee === uid).length : null })).filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
+        return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, poll_id: e.poll_id || null, created_at: e.created_at,
+          my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees };
+      }));
+    },
+    async create(f) {
+      need(isAdmin(), "Only an administrator can start an election.");
+      need(new Date(f.nominations_close) > new Date(), "Nominations must close in the future.");
+      const id = uuid(); db.elections = [...(db.elections || []), { id, seat: f.seat, details: f.details || "", nominations_close: f.nominations_close, status: "nominating", created_at: now(), noms: [], answers: {} }];
+      save(); return wait(id);
+    },
+    async nominate(id, nominee) {
+      const e = db.elections.find(x => x.id === id); need(this._st(e) === "nominating", "Nominations are closed.");
+      e.noms = (e.noms || []).filter(n => n.by !== db.me); e.noms.push({ by: db.me, nominee }); save(); return wait();
+    },
+    async setNominee(id, user, status) {
+      need(isBoard(), "Board members only.");
+      const e = db.elections.find(x => x.id === id); need(["nominating", "confirming"].includes(this._st(e)), "The nominee list is locked once voting opens.");
+      e.answers = { ...(e.answers || {}), [user]: status }; save(); return wait();
+    },
+    async closeNominations(id) { need(isAdmin(), "Only an administrator can close nominations."); const e = db.elections.find(x => x.id === id); e.nominations_close = now(); save(); return wait(); },
+    async openVote(id, closes) {
+      need(isAdmin(), "Only an administrator can open the vote.");
+      const e = db.elections.find(x => x.id === id); need(this._st(e) === "confirming", "Close nominations before opening the vote.");
+      const names = Object.entries(e.answers || {}).filter(([, s]) => s === "accepted").map(([u]) => db.profiles.find(p => p.id === u)?.full_name || "Member").sort();
+      need(names.length, "Mark at least one nominee as accepted first.");
+      const pid = await api.polls.create({ title: "Election: " + e.seat, description: "Secret ballot to fill the " + e.seat + " seat. Nominees: " + names.join(", ") + ".",
+        options: names.length === 1 ? [...names, "Abstain"] : names, opens_at: now(), closes_at: closes });
+      e.poll_id = pid; e.status = "voting"; save(); return pid;
+    },
+    async cancel(id) { need(isAdmin(), "Only an administrator can cancel an election."); const e = db.elections.find(x => x.id === id); e.status = "cancelled"; save(); return wait(); }
+  },
   polls: {
     async list() {
       const eligible = db.profiles.filter(p => p.active).length;
