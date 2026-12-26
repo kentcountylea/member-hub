@@ -447,9 +447,9 @@ function showJoinDetails(panel, code, inv) {
         <label for="bd">Badge / employee # <span class="muted">(optional)</span></label><input id="bd" value="${inv.badge_number || ""}" ${inv.badge_number ? "readonly" : ""}>
       </fieldset>
       <fieldset class="su-group"><legend>Contact</legend>
-        <label for="mph">Mobile phone</label><input id="mph" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
+        <label for="mph">Mobile phone <span class="req">(required)</span></label><input id="mph" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
         <div class="hint">Only the board can see your phone number.</div>
-        <label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
+        <label for="em">Email <span class="req">(required)</span></label><input id="em" type="email" autocomplete="email" required>
         <div class="hint">Use a personal email, not a work email.</div>
       </fieldset>
       <fieldset class="su-group"><legend>Password</legend>
@@ -2638,8 +2638,8 @@ function showRequest(panel) {
     <p class="small muted">For KCSO FOPLC members who don't have an invite code yet. A board member checks each request, then texts or emails you a personal link to create your account.</p>
     <form id="rf"><label for="rn">Full name</label><input id="rn" required maxlength="120" autocomplete="name">
     <label for="rb">Badge number</label><input id="rb" maxlength="30">
-    <label for="re">Email</label><input id="re" type="email" required autocomplete="email">
-    <label for="rp">Mobile phone</label><input id="rp" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
+    <label for="re">Email <span class="req">(required)</span></label><input id="re" type="email" required autocomplete="email">
+    <label for="rp">Mobile phone <span class="req">(required)</span></label><input id="rp" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
     <label for="rt">Anything the board should know? <span class="muted">(optional)</span></label><input id="rt" maxlength="500" placeholder="e.g. Hired in October, road patrol">
     <div id="msg"></div>
     <button class="btn btn-primary btn-block" style="margin-top:16px">Send request</button></form>

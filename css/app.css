@@ -650,3 +650,4 @@ input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-
 /* A last button alone on its row fills the row instead of leaving a gap */
 .tiles:not(.bz-tiles) .tile:last-child:nth-child(3n+1) { grid-column: 1 / -1; flex-direction: row; gap: 14px; min-height: 76px; }
 .tiles:not(.bz-tiles) .tile:last-child:nth-child(3n+1) .tile-label { font-size: .95rem; }
+.req { font-weight: 600; font-size: .85em; color: #b3261e; } @media (prefers-color-scheme: dark) { .req { color: #ff8a80; } }
