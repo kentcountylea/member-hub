@@ -3645,3 +3645,83 @@ language sql stable security definer set search_path = public as $$
                      where p.id = p_id and p.closed_early_at is null and now() < p.closes_at)
   order by 1
 $$;
+
+
+-- =====================================================================
+-- 34. WRITE-IN NAME SUGGESTIONS
+-- As a member types a write-in name, suggest people from the seniority lists
+-- (and members in the app). Names only, never dates or ranks, and only on an
+-- open election ballot. Nicknames work both ways: "John Smi" finds Jonathan Smith.
+-- =====================================================================
+create table if not exists public.name_nicknames (
+  formal text not null,
+  nick   text not null,
+  primary key (formal, nick)
+);
+alter table public.name_nicknames enable row level security;
+-- No policies: read only by writein_suggest().
+insert into public.name_nicknames(formal, nick)
+select f, unnest(string_to_array(n, ',')) from (values
+  ('jonathan','jon,john,johnny,jonny'), ('johnathan','jon,john,johnny'), ('john','jack,johnny,jon'),
+  ('william','will,bill,billy,willie,liam'), ('robert','rob,bob,bobby,robbie,bert'), ('richard','rich,rick,ricky,richie,dick'),
+  ('michael','mike,mikey,mick,mickey'), ('christopher','chris,topher,kit'), ('christian','chris'), ('christina','chris,tina,christy'),
+  ('christine','chris,tina,christy'), ('matthew','matt,matty'), ('nicholas','nick,nicky,nic'), ('anthony','tony'),
+  ('joseph','joe,joey'), ('james','jim,jimmy,jamie'), ('thomas','tom,tommy'), ('daniel','dan,danny'), ('david','dave,davey'),
+  ('steven','steve,stevie'), ('stephen','steve,stevie'), ('edward','ed,eddie,ted,ned'), ('benjamin','ben,benny'),
+  ('samuel','sam,sammy'), ('samantha','sam,sammy'), ('alexander','alex,al,xander'), ('alexandra','alex,lexi,sandra'),
+  ('andrew','andy,drew'), ('timothy','tim,timmy'), ('kenneth','ken,kenny'), ('ronald','ron,ronnie'), ('donald','don,donnie'),
+  ('gerald','jerry,gerry'), ('jeffrey','jeff'), ('geoffrey','jeff'), ('gregory','greg'), ('patrick','pat,patty'),
+  ('patricia','pat,patty,trish,tricia'), ('charles','charlie,chuck,chas'), ('theodore','ted,teddy,theo'),
+  ('zachary','zach,zack'), ('jacob','jake'), ('joshua','josh'), ('jennifer','jen,jenny'), ('jessica','jess,jessie'),
+  ('elizabeth','liz,beth,betty,lizzie,eliza'), ('katherine','kate,katie,kathy,kat'), ('kathryn','kate,katie,kathy,kat'),
+  ('catherine','cathy,kate,katie,cat'), ('margaret','maggie,meg,peggy'), ('rebecca','becky,becca'), ('susan','sue,susie'),
+  ('deborah','deb,debbie'), ('kimberly','kim'), ('victoria','vicky,tori'), ('abigail','abby'), ('nathaniel','nate,nat'),
+  ('nathan','nate'), ('douglas','doug'), ('frederick','fred,freddie'), ('leonard','len,lenny,leo'), ('lawrence','larry'),
+  ('raymond','ray'), ('phillip','phil'), ('philip','phil'), ('peter','pete'), ('gabriel','gabe'), ('vincent','vince,vinny'),
+  ('jerome','jerry'), ('francis','frank,fran'), ('franklin','frank'), ('henry','hank,harry'), ('harold','harry,hal'),
+  ('walter','walt'), ('albert','al,bert'), ('alan','al'), ('allen','al'), ('eugene','gene'), ('terrence','terry'),
+  ('terence','terry'), ('cameron','cam'), ('dominic','dom'), ('mitchell','mitch'), ('russell','russ'), ('randall','randy'),
+  ('bradley','brad'), ('nicole','nikki,nicki'), ('amanda','mandy'), ('melissa','missy,mel'), ('pamela','pam'),
+  ('cynthia','cindy'), ('sandra','sandy'), ('teresa','terry,tess'), ('theresa','terry,tess'), ('angela','angie'),
+  ('stephanie','steph'), ('danielle','dani'), ('jacqueline','jackie'), ('joanne','jo'), ('joanna','jo'), ('judith','judy'),
+  ('dorothy','dot,dottie'), ('valerie','val'), ('jeremy','jerry'), ('jeremiah','jerry'), ('maxwell','max'), ('maximilian','max'),
+  ('frances','fran'), ('ronda','ronnie'), ('veronica','ronnie'), ('gwendolyn','gwen'), ('josephine','jo,josie'),
+  ('isabella','bella,izzy'), ('isabel','izzy'), ('kristopher','kris'), ('kristen','kris'), ('mathew','matt')
+) v(f, n)
+on conflict do nothing;
+
+create or replace function public.writein_suggest(p_poll uuid, p_q text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with q as (
+    select array_agg(t) toks from (
+      select public.norm_name(x) t from unnest(regexp_split_to_array(trim(coalesce(p_q, '')), '[\s,]+')) x) z where t <> ''),
+  ok as (
+    select public.is_member() and exists (select 1 from public.polls p where p.id = p_poll and p.allow_writein
+             and p.closed_early_at is null and now() >= p.opens_at and now() < p.closes_at)
+       and length(array_to_string((select toks from q), '')) >= 2 as go),
+  people as (
+    select 1 src, s.first_name f, s.last_names l, null::text pref,
+           trim(s.first_name || ' ' || array_to_string(s.last_names, ' ')) display
+      from public.seniority_list s where s.first_name is not null
+    union all
+    select 2, split_part(trim(pr.full_name), ' ', 1), (regexp_split_to_array(trim(pr.full_name), '\s+'))[2:], pr.preferred_name, trim(pr.full_name)
+      from public.profiles pr where pr.active and coalesce(trim(pr.full_name), '') <> ''),
+  cand as (
+    select pe.*, public.norm_name(pe.f) nf,
+           array(select public.norm_name(x) from unnest(pe.l) x) nl,
+           array[public.norm_name(pe.f), public.norm_name(pe.pref)]
+             || array(select nick from public.name_nicknames where formal = public.norm_name(pe.f))
+             || array(select formal from public.name_nicknames where nick = public.norm_name(pe.f)) fv
+      from people pe, ok where ok.go),
+  hit as (
+    select distinct on (c.nf || '|' || array_to_string(c.nl, '|')) c.display, c.src
+      from cand c, q
+     where not exists (
+       select 1 from unnest(q.toks) t
+        where not exists (select 1 from unnest(c.fv) v where v <> '' and v like t || '%')
+          and not exists (select 1 from unnest(c.nl) v where v <> '' and v like t || '%'))
+     order by c.nf || '|' || array_to_string(c.nl, '|'), c.src)
+  select coalesce((select jsonb_agg(display order by display) from (select display from hit order by display limit 8) h), '[]'::jsonb)
+$$;
+revoke all on function public.writein_suggest(uuid, text) from public, anon;
+grant execute on function public.writein_suggest(uuid, text) to authenticated;

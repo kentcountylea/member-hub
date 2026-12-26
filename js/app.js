@@ -1307,7 +1307,9 @@ async function viewPoll(id) {
     body = html`${needLink ? linkNote() : linkOn ? html`<p class="small muted center">${I.check} Email verified. You can vote.</p>` : ""}
       <form class="card" id="vf"><h3>Your choice</h3>
       ${p.options.map((o, i) => html`<label class="option ${pre === i && !needLink ? "sel" : ""}"><input type="radio" name="opt" value="${i}" required ${pre === i && !needLink ? "checked" : ""}> ${o}</label>`)}
-      ${p.allow_writein ? html`<input id="wi" maxlength="80" autocomplete="off" placeholder="Write-in: type the person's name" ${pre === p.options.length - 1 && !needLink ? "" : "hidden"} style="margin-top:6px">` : ""}
+      ${p.allow_writein ? html`<div id="wiBox" ${pre === p.options.length - 1 && !needLink ? "" : "hidden"}><input id="wi" maxlength="80" autocomplete="off" placeholder="Write-in: start typing a name" style="margin-top:6px">
+        <div id="wiSug" class="list" role="listbox" aria-label="Matching names"></div>
+        <div class="hint">Pick a name from the list, or type one in full if they're not listed.</div></div>` : ""}
       <div class="secret-seal">${I.lock}<div>Your choice is added to the count anonymously. Once you submit, it can't be changed.</div></div>
       <button class="btn btn-gold btn-block">Submit secret ballot</button></form>`;
   }
@@ -1327,8 +1329,18 @@ async function viewPoll(id) {
       const isWi = i => p.allow_writein && i === p.options.length - 1;
       $$(".option input", root).forEach(r => r.onchange = () => {
         $$(".option", root).forEach(o => o.classList.toggle("sel", o.contains(r) ? r.checked : false));
-        const wi = $("#wi", root); if (wi) { wi.hidden = !isWi(+r.value); if (!wi.hidden) wi.focus(); }
+        const box = $("#wiBox", root); if (box) { box.hidden = !isWi(+r.value); if (!box.hidden) $("#wi", root).focus(); }
       });
+      // Suggest names from the seniority lists as the member types. "John Smi" also finds Jonathan Smith.
+      const wiIn = $("#wi", root), wiSug = $("#wiSug", root);
+      if (wiIn && wiSug) {
+        let seq = 0, t;
+        const show = list => { wiSug.innerHTML = rend(html`${list.map(nm => html`<button type="button" class="item" role="option" data-wn="${nm}" style="width:100%;text-align:left;border:0;background:none;font:inherit;padding:8px 4px">${nm}</button>`)}`);
+          $$("[data-wn]", wiSug).forEach(b => b.onclick = () => { wiIn.value = b.dataset.wn; wiSug.innerHTML = ""; }); };
+        wiIn.oninput = () => { clearTimeout(t); const q = wiIn.value.trim(), my = ++seq;
+          if (q.replace(/[^A-Za-z]/g, "").length < 2) return show([]);
+          t = setTimeout(() => api.polls.writeinSuggest(p.id, q).then(list => { if (my === seq) show(list); }).catch(() => {}), 200); };
+      }
       const vf = $("#vf", root);
       if (vf) vf.onsubmit = async e => {
         e.preventDefault(); const sel = vf.querySelector("input:checked"); if (!sel) return;

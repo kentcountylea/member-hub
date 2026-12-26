@@ -176,6 +176,7 @@ export const api = {
     async create(p) {
       return check(await sb.rpc("create_poll", { p_title: p.title, p_description: p.description, p_options: p.options, p_opens_at: p.opens_at, p_closes_at: p.closes_at }));
     },
+    async writeinSuggest(id, q) { return check(await sb.rpc("writein_suggest", { p_poll: id, p_q: q })) || []; },
     async vote(id, option, writein) { return check(await sb.rpc("cast_vote", { p_poll: id, p_option: option, p_writein: writein || null })); },
     async close(id) { check(await sb.rpc("close_poll", { p_id: id })); },
     async remove(id) { check(await sb.rpc("delete_poll", { p_id: id })); },

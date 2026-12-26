@@ -413,6 +413,15 @@ export const api = {
       const id = uuid(); db.polls.push({ id, ...p, opens_at: p.opens_at || now(), closed_early_at: null, created_at: now() });
       db.tallies[id] = p.options.map(() => 0); log("poll.created", { poll: p.title }); save(); return id;
     },
+    async writeinSuggest(id, q) {
+      const NICK = { john: ["jonathan", "johnathan"], jon: ["jonathan"], bill: ["william"], will: ["william"], bob: ["robert"], rob: ["robert"], mike: ["michael"], chris: ["christopher", "christina"], jim: ["james"], dave: ["david"], dan: ["daniel"], sam: ["samuel", "samantha"], alex: ["alexander", "alexandra"], tom: ["thomas"], joe: ["joseph"], steve: ["steven", "stephen"], kate: ["katherine"], pat: ["patrick", "patricia"], jordan: ["jordan"] };
+      const n = s => (s || "").toLowerCase().replace(/[^a-z]/g, "");
+      const toks = (q || "").split(/[\s,]+/).map(n).filter(Boolean);
+      if (toks.join("").length < 2) return wait([]);
+      const names = [...new Set([...db.profiles.map(p => p.full_name), "Jonathan Smith", "William Johnson", "Samantha Reyes"])].filter(Boolean);
+      return wait(names.filter(full => { const [f, ...l] = full.split(/\s+/); const fv = [n(f), ...Object.entries(NICK).filter(([k, v]) => v.includes(n(f))).map(([k]) => k)];
+        return toks.every(t => fv.some(v => v.startsWith(t)) || l.some(x => n(x).startsWith(t))); }).sort().slice(0, 8));
+    },
     async vote(id, opt, writein) {
       const p = db.polls.find(x => x.id === id);
       need(status(p) === "open", "Voting is not open.");
