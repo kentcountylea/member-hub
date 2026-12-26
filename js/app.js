@@ -3398,6 +3398,122 @@ function secCsv(rows, who) {
   a.download = `security-activity-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
 }
 // ---- Monthly backup to Google Drive (security officer only) ----
+// Automatic dues loading: a Google Apps Script in the union Gmail reads the County's
+// "KCECO & KCLEA Union Dues" emails and sends the two CSV files to dues_import().
+const DUES_SUBJECT = "KCECO & KCLEA Union Dues";
+function duesScript(key) {
+  return `// KCSO FOPLC Member Hub: load the County dues list from the union Gmail.
+// Keep this script private. The key below lets it update who is a member.
+// It only reads emails whose subject has "${DUES_SUBJECT}", and labels them "Dues loaded".
+const URL = ${JSON.stringify(C.supabaseUrl + "/rest/v1/rpc/dues_import")};
+const ANON = ${JSON.stringify(C.supabaseAnonKey)};
+const KEY = ${JSON.stringify(key)};
+const SEARCH = 'subject:"${DUES_SUBJECT}" has:attachment -label:"Dues loaded"';
+const UNITS = { EKLEA: "Law enforcement", ECECO: "Dispatch" };
+
+// Run this once. It checks now, then every hour.
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger("checkDues").timeBased().everyHours(1).create();
+  checkDues();
+}
+
+function checkDues() {
+  const label = GmailApp.getUserLabelByName("Dues loaded") || GmailApp.createLabel("Dues loaded");
+  const threads = GmailApp.search(SEARCH, 0, 50);
+  const messages = [];
+  threads.forEach(t => t.getMessages().forEach(m => messages.push({ m: m, t: t })));
+  messages.sort((a, b) => a.m.getDate() - b.m.getDate());   // oldest first
+  const done = {};
+  messages.forEach(({ m, t }) => {
+    const files = m.getAttachments().filter(a => /\\.csv$/i.test(a.getName()) && /EKLEA|ECECO/i.test(a.getName()));
+    if (files.length) send(m, files);
+    done[t.getId()] = t;
+  });
+  Object.keys(done).forEach(id => done[id].addLabel(label));
+}
+
+function send(m, files) {
+  let rows = [], period = null;
+  files.forEach(f => {
+    const p = f.getName().match(/PPE[_ ]?(\\d{1,2})\\.(\\d{1,2})\\.(\\d{2,4})/i);
+    if (p) { const y = p[3].length === 2 ? "20" + p[3] : p[3]; const d = y + "-" + ("0" + p[1]).slice(-2) + "-" + ("0" + p[2]).slice(-2); if (!period || d > period) period = d; }
+    const csv = Utilities.parseCsv(f.getDataAsString());
+    const head = csv.findIndex(r => r[0] === "GTN_Run_No");
+    csv.slice(head + 1).forEach(r => {
+      if (!r[4] || !UNITS[(r[2] || "").trim()]) return;
+      const parts = String(r[5]).split("-");
+      const four = parts.length >= 4;
+      rows.push({ employee_id: String(r[4]).trim(), last: four ? parts[0] + "-" + parts[1] : parts[0], first: four ? parts[2] : (parts[1] || ""),
+                  middle: (four ? parts.slice(3).join("-") : (parts[2] || "")).replace(/\\.$/, ""), unit: UNITS[r[2].trim()], amount: Number(r[7] || 0), plan: r[2].trim() });
+    });
+  });
+  const res = UrlFetchApp.fetch(URL, { method: "post", contentType: "application/json", muteHttpExceptions: true,
+    headers: { apikey: ANON, Authorization: "Bearer " + ANON },
+    payload: JSON.stringify({ p_key: KEY, p_period: period, p_rows: rows, p_source: m.getSubject() + " · " + m.getDate().toISOString() }) });
+  if (res.getResponseCode() !== 200) throw new Error("Dues load failed: " + res.getContentText());
+  const r = JSON.parse(res.getContentText());
+  if (r.status === "old" || !(r.notify || []).length) return;
+  const list = (title, a) => a && a.length ? "\\n" + title + " (" + a.length + "):\\n  " + a.join("\\n  ") + "\\n" : "";
+  let subject, body;
+  if (r.status === "loaded") {
+    const s = r.summary;
+    subject = "Dues list updated: pay period ending " + s.pay_period;
+    body = "The Member Hub loaded the County dues list for the pay period ending " + s.pay_period + ".\\n\\n" +
+      s.total + " members: " + s.law_enforcement + " law enforcement, " + s.dispatch + " Dispatch.\\n" +
+      list("New on the list", s["new"]) + list("No longer on the list", s.dropped) + list("$0 dues", s.zero) +
+      "\\nOpen the Member Hub (More → Admin panel → Not joined yet) to review anyone flagged.";
+  } else {
+    subject = r.status === "held" ? "Dues list waiting for your approval" : "Dues list could not be loaded";
+    body = (r.status === "held" ? "A new County dues list arrived but was not loaded, because: " : "A County dues email could not be loaded, because: ") + r.reason + ".\\n\\n" +
+      (r.status === "held" ? "Approve or discard it in the Member Hub: More → Admin panel → Automatic dues loading." : "Forward the email to Claude or load the files by hand.");
+  }
+  MailApp.sendEmail({ to: r.notify.join(","), subject: subject, body: body + "\\n\\n(Sent by the Member Hub dues script in the union Gmail.)" });
+}
+`;
+}
+async function mountDuesImportCard(box) {
+  if (!box) return;
+  let st; try { st = await api.duesImport.status(); } catch (e) { box.innerHTML = rend(html`<h2>Automatic dues loading</h2><div class="err">${e.message}</div>`); return; }
+  if (!st) { box.hidden = true; return; }
+  const last = st.last, pend = st.pending;
+  box.innerHTML = rend(html`<h2>Automatic dues loading</h2>
+    <p class="small">Current dues list: ${st.current_period ? html`pay period ending <b>${fmtDay(st.current_period)}</b>, ${st.current_total} members.` : "none loaded yet."}</p>
+    ${pend ? html`<div class="card callout" style="margin:8px 0"><b>A new list is waiting for your approval</b>
+        <div class="small" style="margin:4px 0 8px">Pay period ending ${fmtDay(pend.pay_period)}, ${pend.total} people. It wasn't loaded because ${pend.reason}.</div>
+        <div class="btn-row"><button class="btn btn-sm btn-primary" id="dpOk">Load it</button><button class="btn btn-sm btn-ghost" id="dpNo">Discard</button></div></div>` : ""}
+    ${st.on ? html`<p class="small"><span class="badge b-open">On</span> The script in the union Gmail checks every hour for "${DUES_SUBJECT}" emails.${st.last_used_at ? html` Last check-in ${fmtDate(st.last_used_at)}.` : html` <b>It hasn't run yet.</b> Open it in Google and run <b>setup</b>.`}
+        ${last ? html`<br>Last result: <b>${{ loaded: "loaded", approved: "approved and loaded", rejected: "couldn't load" }[last.status] || last.status}</b>${last.pay_period ? ` (${fmtDay(last.pay_period)})` : ""} ${fmtDate(last.at)}.` : ""}</p>`
+      : html`<p class="small">Forward the County's "${DUES_SUBJECT}" emails to ${C.unionGoogle || "the union Gmail"}. A script there loads each new list, keeps your Keep/Quit/Retired decisions, and emails administrators what changed. A list that looks wrong waits here for approval.</p>`}
+    <button type="button" class="btn ${st.on ? "btn-ghost" : "btn-primary"} btn-block" id="diSetup">${st.on ? "Set up again (new key)" : "Set up automatic loading"}</button>
+    ${st.on ? html`<button type="button" class="btn btn-ghost btn-block" id="diOff" style="margin-top:8px">Turn off</button>` : ""}`);
+  const resolve = async (ok, btn) => { if (!await confirmBox(ok ? "Load this dues list?" : "Discard this dues list?", ok ? "It replaces the current list and updates who can vote." : "The current list stays as it is.", ok ? "Load it" : "Discard", !ok)) return;
+    try { await busy(btn, () => api.duesImport.resolve(pend.id, ok)); toast(ok ? "Dues list loaded" : "Discarded"); mountDuesImportCard(box); } catch (e) { toast(e.message); } };
+  $("#dpOk", box)?.addEventListener("click", e => resolve(true, e.currentTarget));
+  $("#dpNo", box)?.addEventListener("click", e => resolve(false, e.currentTarget));
+  $("#diOff", box)?.addEventListener("click", async () => { if (await confirmBox("Turn off automatic dues loading?", "The script stops working. Delete it from the union Google account too.", "Turn off", true)) { await api.duesImport.turnOff(); mountDuesImportCard(box); } });
+  $("#diSetup", box).onclick = async () => {
+    if (st.on && !await confirmBox("Make a new key?", "The script that's set up now stops working. You'll paste the new script in its place.", "Make a new key")) return;
+    let key; try { key = await api.duesImport.newKey(); } catch (e) { return toast(e.message); }
+    const code = duesScript(key);
+    modal(html`<h2>Set up automatic dues loading</h2>
+      <p class="small">Do this on a computer, signed in to <b>${C.unionGoogle || "the union's Google account"}</b>. About 5 minutes, once.</p>
+      <ol class="small" style="padding-left:18px;line-height:1.5">
+        <li>Tap <b>Copy the script</b> below.</li>
+        <li>Go to <b>script.google.com</b> → <b>New project</b>. Clear the sample code, paste, click <b>Save</b>, and name it "Member Hub dues".</li>
+        <li>In the function menu at the top, pick <b>setup</b>, then click <b>Run</b>.</li>
+        <li>Google asks for permission: <b>Review permissions</b> → choose ${C.unionGoogle || "the union account"} → <b>Advanced → Go to Member Hub dues</b> → <b>Allow</b>. It asks to read and label email and to send email: it only reads "${DUES_SUBJECT}" emails, and only emails administrators a summary.</li>
+        <li>Within a minute, administrators get a summary email if a newer dues list was waiting. Older emails are only labeled "Dues loaded".</li>
+      </ol>
+      <p class="hint">After that it checks every hour. Forward the County's dues emails to ${C.unionGoogle || "the union Gmail"} (a Gmail filter can do it). <b>Keep the script private:</b> it can change who is a member. This key is shown only now.</p>
+      <textarea readonly rows="6" style="width:100%;font-family:monospace;font-size:11px" id="diCode">${code}</textarea>
+      <button class="btn btn-primary btn-block" id="diCopy" style="margin-top:8px">Copy the script</button>
+      <button class="btn btn-ghost btn-block" data-close>Done</button>`, m => {
+      $("#diCopy", m).onclick = async () => { try { await navigator.clipboard.writeText(code); toast("Copied"); } catch { $("#diCode", m).select(); document.execCommand("copy"); toast("Copied"); } };
+    });
+    mountDuesImportCard(box);
+  };
+}
 function backupScript(key) {
   return `// KCSO FOPLC Member Hub: monthly backup to Google Drive.
 // Keep this script private. The backup key below opens the union's records.
@@ -3639,8 +3755,10 @@ async function viewAdmin() {
         <div class="grow"><b>Require an emailed link to vote</b><div class="small muted">For member votes and board votes. When someone presses a vote button, they get a one-time link by email and vote after opening it (the link works 24 hours). Turn on only after email setup (guide Step 8) is done. Turn off for everyone at once if email has an outage during a vote.</div></div></label>
         <button class="btn btn-sm btn-ghost" id="mailTest" style="margin-top:10px">✉️ Send me a test email</button>
         <div class="hint">Vote announcements and vote confirmations come from the union Gmail. Send a test before each vote.</div></div>
+      ${isAdmin() ? html`<div class="card" id="diCard"><h2>Automatic dues loading</h2><div class="small muted">Loading…</div></div>` : ""}
       <p class="small muted">Announcements are posted from the Home tab. Board-member messages are in the Ask Board tab.</p>`,
     mount(root) {
+      mountDuesImportCard($("#diCard", root));
       $("#mailTest", root).onclick = e => busy(e.currentTarget, () => api.email.test())
         .then(() => toast("Test email sent to " + maskEmail(S.me.email) + ". Check your inbox and spam folder.", 5000)).catch(err => toast(err.message, 6000));
       $("#vel", root).onchange = async e => {

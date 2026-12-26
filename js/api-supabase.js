@@ -369,6 +369,12 @@ export const api = {
     }
   },
 
+  duesImport: {
+    async status() { return check(await sb.rpc("dues_import_status")); },
+    async newKey() { return check(await sb.rpc("dues_import_new_key")); },
+    async turnOff() { check(await sb.rpc("dues_import_turn_off")); },
+    async resolve(id, approve) { return check(await sb.rpc("dues_pending_resolve", { p_id: id, p_approve: approve })); }
+  },
   backup: {
     async status() { return check(await sb.rpc("backup_status")) || { on: false }; },
     async newKey() { return check(await sb.rpc("backup_new_key")); },

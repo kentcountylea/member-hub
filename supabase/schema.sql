@@ -4195,3 +4195,170 @@ language sql stable security definer set search_path = public as $$
      and not exists (select 1 from public.poll_voters v where v.poll_id = p_poll and v.user_id = p.id)
 $$;
 revoke all on function public.poll_reminder_targets(uuid) from public, anon, authenticated;
+
+
+-- =====================================================================
+-- 40. AUTOMATIC DUES LIST LOADING
+-- The County's "KCECO & KCLEA Union Dues" emails are forwarded to the union
+-- Gmail. A Google Apps Script there (set up from the Admin panel, like the
+-- backup) reads the two CSV files and calls dues_import() with a private key.
+-- A newer, complete list is loaded and synced (section 35); an older one is
+-- ignored; one that looks wrong (a missing file, or 10% fewer people than
+-- now) waits for an administrator to approve it. The script emails the
+-- administrators a summary. Only a hash of the key is stored.
+-- =====================================================================
+create table if not exists public.dues_import_keys (
+  id           int primary key default 1 check (id = 1),
+  key_hash     text not null,
+  created_at   timestamptz not null default now(),
+  last_used_at timestamptz
+);
+alter table public.dues_import_keys enable row level security;
+revoke all on public.dues_import_keys from anon, authenticated;
+
+create table if not exists public.dues_imports (
+  id         bigint generated always as identity primary key,
+  at         timestamptz not null default now(),
+  pay_period date,
+  status     text not null check (status in ('loaded', 'held', 'old', 'rejected', 'approved', 'discarded')),
+  summary    jsonb,
+  rows       jsonb          -- kept only while a list waits for approval
+);
+alter table public.dues_imports enable row level security;
+revoke all on public.dues_imports from anon, authenticated;
+
+-- Replace the dues list, sync, and say what changed. Internal.
+create or replace function public.dues_apply(p_period date, p_rows jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_old jsonb; v_sync jsonb; v_new jsonb;
+begin
+  select coalesce(jsonb_agg(jsonb_build_object('id', employee_id, 'name', first_name || ' ' || last_name, 'unit', unit)), '[]'::jsonb) into v_old from public.dues_list;
+  delete from public.dues_list;
+  insert into public.dues_list(employee_id, last_name, first_name, middle, unit, amount, plan, pay_period)
+  select trim(employee_id), trim(last), trim(first), nullif(trim(middle), ''), unit, amount, plan, p_period
+    from jsonb_to_recordset(p_rows) as x(employee_id text, last text, first text, middle text, unit text, amount numeric, plan text)
+  on conflict (employee_id) do nothing;
+  v_sync := public.dues_sync_internal();
+  select coalesce(jsonb_agg(jsonb_build_object('id', employee_id, 'name', first_name || ' ' || last_name, 'unit', unit)), '[]'::jsonb) into v_new from public.dues_list;
+  return jsonb_build_object(
+    'pay_period', p_period,
+    'total', (select count(*) from public.dues_list),
+    'law_enforcement', (select count(*) from public.dues_list where unit = 'Law enforcement'),
+    'dispatch', (select count(*) from public.dues_list where unit = 'Dispatch'),
+    'new', (select coalesce(jsonb_agg(n->>'name' || ' (' || (n->>'unit') || ')' order by n->>'name'), '[]'::jsonb) from jsonb_array_elements(v_new) n
+             where not exists (select 1 from jsonb_array_elements(v_old) o where o->>'id' = n->>'id') and jsonb_array_length(v_old) > 0),
+    'dropped', (select coalesce(jsonb_agg(o->>'name' || ' (' || (o->>'unit') || ')' ||
+                  coalesce(' – marked ' || public.dues_exception_for(o->>'name'), '') order by o->>'name'), '[]'::jsonb) from jsonb_array_elements(v_old) o
+             where not exists (select 1 from jsonb_array_elements(v_new) n where n->>'id' = o->>'id')),
+    'zero', (select coalesce(jsonb_agg(first_name || ' ' || last_name order by last_name), '[]'::jsonb) from public.dues_list where coalesce(amount, 0) = 0),
+    'sync', v_sync);
+end $$;
+revoke all on function public.dues_apply(date, jsonb) from public, anon, authenticated;
+
+-- Called by the Apps Script. p_rows: [{employee_id, last, first, middle, unit, amount, plan}]
+create or replace function public.dues_import(p_key text, p_period date, p_rows jsonb, p_source text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare n int; v_cur date; v_have int; v_reason text; v_sum jsonb;
+        v_notify jsonb := (select coalesce(jsonb_agg(email), '[]'::jsonb) from public.profiles where role = 'admin' and active and email is not null);
+begin
+  if p_key is null or length(p_key) < 40 or not exists (
+       select 1 from public.dues_import_keys where id = 1 and key_hash = encode(sha256(convert_to(p_key, 'UTF8')), 'hex')) then
+    perform pg_sleep(1);
+    raise exception 'Dues key not recognized.';
+  end if;
+  update public.dues_import_keys set last_used_at = now() where id = 1;
+  n := coalesce(jsonb_array_length(case when jsonb_typeof(p_rows) = 'array' then p_rows end), 0);
+  -- Does it look like the County's two files?
+  v_reason := case
+    when p_period is null then 'no pay-period date in the file names'
+    when n < 20 or n > 5000 then n || ' people is not a believable dues list'
+    when exists (select 1 from jsonb_array_elements(p_rows) r where coalesce(trim(r->>'employee_id'), '') = '' or coalesce(trim(r->>'last'), '') = '') then 'rows without an employee number or name'
+    when exists (select 1 from jsonb_array_elements(p_rows) r where r->>'unit' not in ('Law enforcement', 'Dispatch')) then 'an unknown unit'
+    when not exists (select 1 from jsonb_array_elements(p_rows) r where r->>'unit' = 'Law enforcement') then 'the law enforcement (EKLEA) file is missing'
+    when not exists (select 1 from jsonb_array_elements(p_rows) r where r->>'unit' = 'Dispatch') then 'the Dispatch (ECECO) file is missing'
+  end;
+  if v_reason is not null and (p_period is null or n < 20 or n > 5000) then
+    insert into public.dues_imports(pay_period, status, summary) values (p_period, 'rejected', jsonb_build_object('reason', v_reason, 'source', p_source));
+    return jsonb_build_object('status', 'rejected', 'reason', v_reason, 'notify', v_notify);
+  end if;
+  select max(pay_period), count(*) into v_cur, v_have from public.dues_list;
+  if v_cur is not null and p_period <= v_cur then
+    insert into public.dues_imports(pay_period, status, summary) values (p_period, 'old', jsonb_build_object('current', v_cur, 'source', p_source));
+    return jsonb_build_object('status', 'old', 'current', v_cur);
+  end if;
+  if v_reason is null and v_have > 0 and n < v_have * 0.9 then
+    v_reason := (v_have - n) || ' fewer people than the current list (' || n || ' now, ' || v_have || ' before)';
+  end if;
+  if v_reason is not null then
+    update public.dues_imports set status = 'discarded', rows = null where status = 'held';
+    insert into public.dues_imports(pay_period, status, summary, rows)
+    values (p_period, 'held', jsonb_build_object('reason', v_reason, 'total', n, 'source', p_source), p_rows);
+    return jsonb_build_object('status', 'held', 'reason', v_reason, 'pay_period', p_period, 'total', n, 'notify', v_notify);
+  end if;
+  v_sum := public.dues_apply(p_period, p_rows);
+  insert into public.dues_imports(pay_period, status, summary) values (p_period, 'loaded', v_sum || jsonb_build_object('source', p_source));
+  insert into public.audit_log(actor_id, action, details) values (null, 'dues.loaded', jsonb_build_object('pay_period', p_period, 'total', v_sum->'total'));
+  return jsonb_build_object('status', 'loaded', 'summary', v_sum, 'notify', v_notify);
+end $$;
+revoke all on function public.dues_import(text, date, jsonb, text) from public;
+grant execute on function public.dues_import(text, date, jsonb, text) to anon, authenticated;
+
+-- Administrators: status, set up, approve or discard a held list.
+create or replace function public.dues_import_status() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_admin() then null else jsonb_build_object(
+    'on', exists (select 1 from public.dues_import_keys),
+    'created_at', (select created_at from public.dues_import_keys where id = 1),
+    'last_used_at', (select last_used_at from public.dues_import_keys where id = 1),
+    'current_period', (select max(pay_period) from public.dues_list),
+    'current_total', (select count(*) from public.dues_list),
+    'last', (select jsonb_build_object('at', at, 'status', status, 'pay_period', pay_period, 'summary', summary) from public.dues_imports
+              where status in ('loaded', 'approved', 'rejected') order by at desc limit 1),
+    'pending', (select jsonb_build_object('id', id, 'at', at, 'pay_period', pay_period, 'reason', summary->>'reason', 'total', summary->'total') from public.dues_imports
+                 where status = 'held' order by at desc limit 1)) end
+$$;
+revoke all on function public.dues_import_status() from public, anon;
+grant execute on function public.dues_import_status() to authenticated;
+
+create or replace function public.dues_import_new_key() returns text
+language plpgsql security definer set search_path = public as $$
+declare k text := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  insert into public.dues_import_keys(id, key_hash, created_at, last_used_at) values (1, encode(sha256(convert_to(k, 'UTF8')), 'hex'), now(), null)
+  on conflict (id) do update set key_hash = excluded.key_hash, created_at = now(), last_used_at = null;
+  perform public.log_action('dues.import_key_created', '{}'::jsonb);
+  return k;
+end $$;
+revoke all on function public.dues_import_new_key() from public, anon;
+grant execute on function public.dues_import_new_key() to authenticated;
+
+create or replace function public.dues_import_turn_off() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  delete from public.dues_import_keys where id = 1;
+  perform public.log_action('dues.import_turned_off', '{}'::jsonb);
+end $$;
+revoke all on function public.dues_import_turn_off() from public, anon;
+grant execute on function public.dues_import_turn_off() to authenticated;
+
+create or replace function public.dues_pending_resolve(p_id bigint, p_approve boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r public.dues_imports; v_sum jsonb;
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  select * into r from public.dues_imports where id = p_id and status = 'held' for update;
+  if r.id is null then raise exception 'That list is no longer waiting.'; end if;
+  if not p_approve then
+    update public.dues_imports set status = 'discarded', rows = null where id = p_id;
+    perform public.log_action('dues.discarded', jsonb_build_object('pay_period', r.pay_period));
+    return jsonb_build_object('status', 'discarded');
+  end if;
+  v_sum := public.dues_apply(r.pay_period, r.rows);
+  update public.dues_imports set status = 'approved', rows = null, summary = r.summary || v_sum where id = p_id;
+  perform public.log_action('dues.approved', jsonb_build_object('pay_period', r.pay_period, 'total', v_sum->'total'));
+  return jsonb_build_object('status', 'approved', 'summary', v_sum);
+end $$;
+revoke all on function public.dues_pending_resolve(bigint, boolean) from public, anon;
+grant execute on function public.dues_pending_resolve(bigint, boolean) to authenticated;

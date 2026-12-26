@@ -692,6 +692,12 @@ export const api = {
     async status() { return wait({ loaded: false, pay_period: null, accounts: {} }); },
     async setOverride() { return wait(); }
   },
+  duesImport: {
+    async status() { return wait(db.duesImport || { on: false, current_period: "2026-12-06", current_total: 277, last: null, pending: null }); },
+    async newKey() { db.duesImport = { on: true, created_at: now(), last_used_at: null, current_period: "2026-12-06", current_total: 277, last: null, pending: null }; save(); return wait("demo" + "0".repeat(60)); },
+    async turnOff() { db.duesImport = { on: false }; save(); },
+    async resolve() { return wait({ status: "approved" }); }
+  },
   backup: {
     async status() { return wait(db.backup || { on: false }); },
     async newKey() { need(isAdmin(), "Only the security officer can set up backups."); db.backup = { on: true, created_at: now(), last_used_at: null, last_rows: null }; save(); return wait("demo" + "0".repeat(60)); },
