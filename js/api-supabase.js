@@ -188,6 +188,9 @@ export const api = {
   elections: {
     async list() { return check(await sb.rpc("election_list")) || []; },
     async ineligible() { return check(await sb.rpc("election_ineligible")) || []; },
+    async candidates(id) { return check(await sb.rpc("election_candidates", { p_id: id })) || []; },
+    async nominateKey(id, key) { check(await sb.rpc("election_nominate_key", { p_id: id, p_key: key })); },
+    async invited(id) { return check(await sb.rpc("election_invited", { p_id: id })) || []; },
     async live() { return check(await sb.rpc("election_live")) || []; },
     async create(f) { return check(await sb.rpc("election_create", { p_seat: f.seat, p_details: f.details, p_nominations_close: f.nominations_close, p_nominations_open: f.nominations_open || null, p_announce: f.notify !== false })); },
     async nominate(id, nominee) { check(await sb.rpc("election_nominate", { p_id: id, p_nominee: nominee })); },

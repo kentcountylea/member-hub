@@ -351,7 +351,7 @@ export const api = {
     async list() {
       const B = isBoard();
       return wait((db.elections || []).slice().reverse().map(e => {
-        const ids = [...new Set([...(e.noms || []).map(n => n.nominee), ...Object.keys(e.answers || {})])];
+        const ids = [...new Set([...(e.noms || []).filter(n => n.nominee).map(n => n.nominee), ...Object.keys(e.answers || {})])];
         const meta = e.meta || {};
         const nominees = ids.map(uid => ({ user_id: uid, name: db.profiles.find(p => p.id === uid)?.full_name || "Member", status: (e.answers || {})[uid] || "pending",
           count: B ? (e.noms || []).filter(n => n.nominee === uid).length : null,
@@ -359,11 +359,28 @@ export const api = {
           .filter(n => B || n.status === "accepted").sort((a, b) => a.name.localeCompare(b.name));
         return { id: e.id, seat: e.seat, details: e.details, state: this._st(e), nominations_close: e.nominations_close, nominations_open: e.nominations_open || e.created_at, poll_id: e.poll_id || null, created_at: e.created_at,
           my_nominee: (e.noms || []).find(n => n.by === db.me)?.nominee || null, nominees,
+          my_nominee_key: (() => { const n = (e.noms || []).find(x => x.by === db.me); return n ? (n.rkey || "u:" + n.nominee) : null; })(),
+          my_nominee_name: (() => { const n = (e.noms || []).find(x => x.by === db.me); return n ? (n.rname || db.profiles.find(p => p.id === n.nominee)?.full_name) : null; })(),
           declined: Object.entries(e.answers || {}).filter(([, s]) => s === "declined").map(([u]) => u),
           my_status: ids.includes(db.me) ? (e.answers || {})[db.me] || "pending" : null, my_responded_at: (e.meta || {})[db.me]?.at || null };
       }));
     },
     async ineligible() { return wait([]); },
+    async candidates(id) {
+      const e = db.elections.find(x => x.id === id);
+      return wait([...db.profiles.filter(p => p.active !== false).map(p => ({ key: "u:" + p.id, name: p.full_name, joined: true, declined: (e?.answers || {})[p.id] === "declined" })),
+        { key: "r:1", name: "Michael Stahl", joined: false, declined: false, alts: ["mike", "mikey", "mick"] }, { key: "r:2", name: "Jordan Smith", joined: false, declined: false }].sort((a, b) => a.name.localeCompare(b.name)));
+    },
+    async nominateKey(id, key) {
+      if (key.startsWith("u:")) return this.nominate(id, key.slice(2));
+      const e = db.elections.find(x => x.id === id); need(this._st(e) === "nominating", "Nominations are closed.");
+      e.noms = (e.noms || []).filter(n => n.by !== db.me); e.noms.push({ by: db.me, rkey: key, rname: key === "r:1" ? "Michael Stahl" : "Jordan Smith" }); save(); return wait();
+    },
+    async invited(id) {
+      const e = db.elections.find(x => x.id === id); const m = {};
+      (e?.noms || []).filter(n => n.rkey).forEach(n => { m[n.rkey] = m[n.rkey] || { roster_id: n.rkey, name: n.rname, count: 0, has_email: true }; m[n.rkey].count++; });
+      return wait(Object.values(m));
+    },
     async live() {
       const m = me(); const out = [];
       for (const e of db.elections || []) {

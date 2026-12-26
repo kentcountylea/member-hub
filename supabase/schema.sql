@@ -311,6 +311,7 @@ begin
      where r.employee_id = v_emp;
     insert into public.audit_log(actor_id, action, details)
     values (new.id, 'member.joined', jsonb_build_object('via', 'employee number', 'role', 'member'));
+    begin perform public.election_link_new_member(new.id); exception when undefined_function then null; end;
     begin
       insert into public.security_events(user_id, kind, detail) values (new.id, 'account_created', jsonb_build_object('role', 'member', 'via', 'employee number'));
     exception when undefined_table then null; end;
@@ -356,6 +357,7 @@ begin
   end if;
   insert into public.audit_log(actor_id, action, details)
   values (new.id, 'member.joined', jsonb_build_object('code', inv.code, 'role', inv.role));
+  begin perform public.election_link_new_member(new.id); exception when undefined_function then null; end;
   begin
     insert into public.security_events(user_id, kind, detail) values (new.id, 'account_created', jsonb_build_object('role', inv.role));
   exception when undefined_table then null; end;
@@ -3514,6 +3516,14 @@ alter table public.election_nominees add column if not exists responded_via text
 alter table public.elections add column if not exists nominations_open timestamptz not null default now();
 alter table public.elections add column if not exists announce boolean not null default true;
 alter table public.elections enable row level security;
+-- Someone not in the app yet is nominated by their contact-list entry (section 41).
+alter table public.election_nominations add column if not exists nominee_roster_id bigint references public.member_roster(id) on delete cascade;
+alter table public.election_nominations alter column nominee_id drop not null;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'election_nominations_one_nominee') then
+    alter table public.election_nominations add constraint election_nominations_one_nominee check ((nominee_id is null) <> (nominee_roster_id is null));
+  end if;
+end $$;
 alter table public.election_nominations enable row level security;
 alter table public.election_nominees enable row level security;
 -- No policies: everything goes through the functions below.
@@ -3539,6 +3549,9 @@ language sql stable security definer set search_path = public as $$
       'id', e.id, 'seat', e.seat, 'details', e.details, 'state', public.election_state(e),
       'nominations_close', e.nominations_close, 'nominations_open', e.nominations_open, 'poll_id', e.poll_id, 'created_at', e.created_at,
       'my_nominee', (select n.nominee_id from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
+      'my_nominee_key', (select coalesce('u:' || n.nominee_id::text, 'r:' || n.nominee_roster_id::text) from public.election_nominations n where n.election_id = e.id and n.nominator_id = auth.uid()),
+      'my_nominee_name', (select coalesce(pp.full_name, rr.full_name) from public.election_nominations n left join public.profiles pp on pp.id = n.nominee_id
+                            left join public.member_roster rr on rr.id = n.nominee_roster_id where n.election_id = e.id and n.nominator_id = auth.uid()),
       'my_status', (select n.status from public.election_nominees n where n.election_id = e.id and n.user_id = auth.uid()),
       -- Who declined this election's nomination, so members see it when they pick that person.
       'declined', (select coalesce(jsonb_agg(n.user_id), '[]'::jsonb) from public.election_nominees n where n.election_id = e.id and n.status = 'declined'),
@@ -3552,7 +3565,7 @@ language sql stable security definer set search_path = public as $$
             'responded_via', case when public.is_board() then en.responded_via end,
             'responded_by', case when public.is_board() then (select full_name from public.profiles where id = en.responded_by) end)
           order by u.full_name), '[]'::jsonb)
-         from (select nominee_id as id from public.election_nominations where election_id = e.id
+         from (select nominee_id as id from public.election_nominations where election_id = e.id and nominee_id is not null
                union select user_id from public.election_nominees where election_id = e.id) ids
          join public.profiles u on u.id = ids.id
          left join public.election_nominees en on en.election_id = e.id and en.user_id = u.id
@@ -3602,7 +3615,7 @@ begin
     raise exception '% has declined the nomination for this election.', (select full_name from public.profiles where id = p_nominee);
   end if;
   insert into public.election_nominations(election_id, nominator_id, nominee_id) values (p_id, auth.uid(), p_nominee)
-  on conflict (election_id, nominator_id) do update set nominee_id = excluded.nominee_id;
+  on conflict (election_id, nominator_id) do update set nominee_id = excluded.nominee_id, nominee_roster_id = null;
   insert into public.election_nominees(election_id, user_id) values (p_id, p_nominee) on conflict do nothing;
 end $$;
 
@@ -4371,3 +4384,102 @@ begin
 end $$;
 revoke all on function public.dues_pending_resolve(bigint, boolean) from public, anon;
 grant execute on function public.dues_pending_resolve(bigint, boolean) to authenticated;
+
+
+-- =====================================================================
+-- 41. NOMINATING MEMBERS WHO HAVEN'T JOINED THE APP
+-- Anyone in good standing can be nominated: everyone on the County dues
+-- list (and anyone the board marked Keep), joined or not. Someone not in the
+-- app is nominated by their contact-list (roster) entry and emailed with
+-- Accept / Decline, which takes them to join. When they join, their
+-- nominations move to their new account and they answer in the app.
+-- =====================================================================
+
+-- The contact-list entry for an app account (by employee number, then email, then name).
+create or replace function public.roster_for_profile(p_user uuid) returns bigint
+language sql stable security definer set search_path = public as $$
+  select r.id from public.member_roster r, public.profiles p
+   where p.id = p_user and (
+         (p.dues_employee_id is not null and r.employee_id = p.dues_employee_id)
+      or (r.email is not null and lower(r.email) = lower(p.email))
+      or public.norm_name(r.full_name) = public.norm_name(p.full_name))
+   order by (p.dues_employee_id is not null and r.employee_id = p.dues_employee_id) desc, (lower(r.email) = lower(p.email)) desc nulls last
+   limit 1
+$$;
+revoke all on function public.roster_for_profile(uuid) from public, anon, authenticated;
+
+-- Contact-list entries in good standing who haven't joined: on the dues list, or marked Keep; never Quit/Retired.
+create or replace function public.roster_candidates() returns table (roster_id bigint, name text)
+language sql stable security definer set search_path = public as $$
+  select r.id, r.full_name from public.member_roster r
+   where (exists (select 1 from public.dues_list d where d.employee_id = r.employee_id) or public.dues_exception_for(r.full_name) = 'keep')
+     and coalesce(public.dues_exception_for(r.full_name), '') not in ('quit', 'retired')
+     and not exists (select 1 from public.profiles p where p.active and (
+           (p.dues_employee_id is not null and p.dues_employee_id = r.employee_id) or (r.email is not null and lower(p.email) = lower(r.email))))
+$$;
+revoke all on function public.roster_candidates() from public, anon, authenticated;
+
+-- Everyone a member can nominate, names only: app members in good standing ("u:…") and others ("r:…").
+create or replace function public.election_candidates(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_member() then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object('key', key, 'name', name, 'joined', joined,
+           'declined', declined,
+           -- nicknames of the first name, both ways, so "Mike St" finds Michael Stahl
+           'alts', (select coalesce(jsonb_agg(distinct v), '[]'::jsonb) from (
+                      select nick v from public.name_nicknames where formal = public.norm_name(split_part(name, ' ', 1))
+                      union select formal from public.name_nicknames where nick = public.norm_name(split_part(name, ' ', 1))) a)) order by name) from (
+      select 'u:' || p.id as key, p.full_name as name, true as joined,
+             exists (select 1 from public.election_nominees n where n.election_id = p_id and n.user_id = p.id and n.status = 'declined') as declined
+        from public.profiles p where p.active and public.dues_eligible(p.id)
+      union all
+      select 'r:' || c.roster_id, c.name, false, false from public.roster_candidates() c) z), '[]'::jsonb) end
+$$;
+revoke all on function public.election_candidates(uuid) from public, anon;
+grant execute on function public.election_candidates(uuid) to authenticated;
+
+-- Nominate by key. App members go through election_nominate(); others by their roster entry.
+create or replace function public.election_nominate_key(p_id uuid, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+declare e public.elections; v_r bigint;
+begin
+  if p_key like 'u:%' then perform public.election_nominate(p_id, substr(p_key, 3)::uuid); return; end if;
+  if p_key not like 'r:%' then raise exception 'Pick a member.'; end if;
+  if not public.is_member() then raise exception 'Only active members can nominate.'; end if;
+  if not public.dues_eligible(auth.uid()) then raise exception 'Only members on the current dues list can nominate. If that''s a mistake, contact an administrator.'; end if;
+  select * into e from public.elections where id = p_id;
+  if e.id is null then raise exception 'Election not found.'; end if;
+  if public.election_state(e) <> 'nominating' then raise exception 'Nominations are closed.'; end if;
+  v_r := substr(p_key, 3)::bigint;
+  if not exists (select 1 from public.roster_candidates() c where c.roster_id = v_r) then
+    raise exception 'That person isn''t a member in good standing on the current dues list.';
+  end if;
+  insert into public.election_nominations(election_id, nominator_id, nominee_id, nominee_roster_id) values (p_id, auth.uid(), null, v_r)
+  on conflict (election_id, nominator_id) do update set nominee_id = null, nominee_roster_id = excluded.nominee_roster_id;
+end $$;
+revoke all on function public.election_nominate_key(uuid, text) from public, anon;
+grant execute on function public.election_nominate_key(uuid, text) to authenticated;
+
+-- Board view: people nominated who haven't joined yet.
+create or replace function public.election_invited(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_board() then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object('roster_id', r.id, 'name', r.full_name,
+           'count', z.n, 'has_email', r.email is not null) order by r.full_name)
+      from (select nominee_roster_id, count(*) n from public.election_nominations where election_id = p_id and nominee_roster_id is not null group by 1) z
+      join public.member_roster r on r.id = z.nominee_roster_id), '[]'::jsonb) end
+$$;
+revoke all on function public.election_invited(uuid) from public, anon;
+grant execute on function public.election_invited(uuid) to authenticated;
+
+-- When someone joins: their nominations move to the new account, and they can answer in the app.
+create or replace function public.election_link_new_member(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_r bigint := public.roster_for_profile(p_user);
+begin
+  if v_r is null then return; end if;
+  insert into public.election_nominees(election_id, user_id)
+  select distinct n.election_id, p_user from public.election_nominations n join public.elections e on e.id = n.election_id
+   where n.nominee_roster_id = v_r and public.election_state(e) in ('nominating', 'confirming')
+  on conflict do nothing;
+  update public.election_nominations set nominee_id = p_user, nominee_roster_id = null where nominee_roster_id = v_r;
+end $$;
+revoke all on function public.election_link_new_member(uuid) from public, anon, authenticated;

@@ -355,6 +355,7 @@ function renderAuth() {
   if (S.joinCode || S.wantRequest) history.replaceState(null, "", location.pathname + location.hash);
   if (S.joinCode) return acceptInvite(panel, S.joinCode);
   if (S.wantRequest) return showRequest(panel);
+  if (S.pendingAnswer) return showJoin(panel, "", true);
   showSignIn(panel);
 }
 // Opened from an invite link or QR code: a "Join the FOPLC" welcome with one Confirm button.
@@ -425,9 +426,10 @@ function showReset(panel) {
   };
 }
 // Join: with an employee number on the County dues list (approved automatically), or with an invite code.
-function showJoin(panel, prefill = "") {
+function showJoin(panel, prefill = "", nominated = false) {
   if (prefill) return showJoinCode(panel, prefill);
   panel.innerHTML = rend(html`${authTabs("join")}
+    ${nominated ? html`<div class="note" style="margin-top:8px"><b>You've been nominated.</b> Join the Member Hub to accept or decline. Already in the app? Tap <b>Sign in</b> above.</div>` : ""}
     <p class="small muted" style="margin-top:8px">Members on the union's dues list can join with their County employee number. You're approved right away when it matches the last name on file.</p>
     <form id="f"><label for="emp">Employee number</label>
     <input id="emp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{3,8}" title="Your County employee number (digits only)" placeholder="e.g. 31234" style="letter-spacing:.06em;font-weight:700">
@@ -1242,6 +1244,7 @@ function viewElectionNew() {
 async function viewElection(id) {
   const [all, lives, inel] = await Promise.all([api.elections.list(), isBoard() ? api.elections.live().catch(() => []) : [], api.elections.ineligible().catch(() => [])]);
   const notOnDues = new Set(inel);
+  const invited = isBoard() ? await api.elections.invited(id).catch(() => []) : [];
   const e = all.find(x => x.id === id), live = lives.find(x => x.election_id === id);
   if (!e) return { title: "Election", back: true, body: html`<div class="empty">This election wasn't found.</div>` };
   const B = isBoard(), A = isAdmin();
@@ -1268,12 +1271,14 @@ async function viewElection(id) {
             : html`You won't be on the ballot for ${e.seat}.${e.my_responded_at ? ` Answered ${fmtDate(e.my_responded_at)}.` : ""} You can change your answer until voting opens.`}</p>
           <div class="btn-row">${e.my_status !== "accepted" ? html`<button class="btn btn-gold" data-resp="accepted">${I.check} Accept</button>` : ""}${e.my_status !== "declined" ? html`<button class="btn btn-ghost" data-resp="declined" style="${e.my_status === "pending" ? "background:transparent;color:#fff;border:2px solid rgba(255,255,255,.7)" : ""}">Decline</button>` : ""}</div></div>` : ""}
       ${e.state === "nominating" ? html`<form class="card" id="nomF"><h2 style="margin-top:0">Your nomination</h2>
-          ${e.my_nominee ? html`<p class="small">${I.check} You nominated <b>${nameFor(e.my_nominee)}</b>. You can change it until nominations close.</p>` : ""}
-          <label for="nom">Nominate</label><select id="nom" required><option value="">Choose a member…</option><option value="${S.me.id}" ${e.my_nominee === S.me.id ? "selected" : ""}>Myself (${S.me.full_name})${declined.has(S.me.id) ? " (declined)" : notOnDues.has(S.me.id) ? " (not on dues list)" : ""}</option>
-            ${people.filter(n => n.id !== S.me.id).map(n => html`<option value="${n.id}" ${e.my_nominee === n.id ? "selected" : ""}>${n.full_name}${declined.has(n.id) ? " (declined)" : notOnDues.has(n.id) ? " (not on dues list)" : ""}</option>`)}</select>
+          ${e.my_nominee_name ? html`<p class="small">${I.check} You nominated <b>${e.my_nominee_name}</b>. You can change it until nominations close.</p>` : ""}
+          <label for="nomQ">Nominate</label>
+          <input id="nomQ" autocomplete="off" placeholder="Start typing a name" value="">
+          <div id="nomSug" class="list" role="listbox" aria-label="Members in good standing"></div>
+          <button type="button" class="btn btn-sm btn-ghost" id="nomMe" style="margin-top:6px">Nominate myself</button>
           <div class="err small" id="nomDeclined" hidden></div>
-          <div class="hint">Nominees must be members in good standing. A nomination doesn't need a second (By-Law 10). They'll get an app notification and an email to accept or decline.</div>
-          <button class="btn btn-primary btn-block">${e.my_nominee ? "Change my nomination" : "Submit nomination"}</button></form>` : ""}
+          <div class="hint">Anyone on the union's dues list can be nominated (members in good standing, By-Law 10), whether or not they use the app. A nomination doesn't need a second. They'll get an email (and an app notification if they've joined) to accept or decline.</div>
+          <button class="btn btn-primary btn-block" disabled>${e.my_nominee_name ? "Change my nomination" : "Submit nomination"}</button></form>` : ""}
       ${live ? liveResultsCard(live) : ""}
       ${e.state === "scheduled" ? html`<div class="card"><p style="margin:0">Nominations open <b>${fmtDate(e.nominations_open)}</b>. ${B ? "Members are notified by app and email then." : "You'll be notified when you can nominate someone."}</p></div>` : ""}
       ${e.state === "confirming" && !B ? html`<div class="card"><p style="margin:0">Nominations are closed. The board is confirming who accepted. You'll be notified when voting opens.</p></div>` : ""}
@@ -1287,6 +1292,8 @@ async function viewElection(id) {
           : html`<p class="small muted">No nominations yet.</p>`}
           ${canEdit ? html`<label for="addN" style="margin-top:12px">Add a nominee</label><div class="row" style="gap:6px"><select id="addN" class="grow"><option value="">Choose a member…</option>${people.map(n => html`<option value="${n.id}">${n.full_name}</option>`)}</select><button class="btn btn-sm btn-ghost" id="addNb">Add</button></div>` : ""}
           ${canEdit ? "" : html`<p class="small muted" style="margin:10px 0 0">${e.state === "voting" ? "The nominee list is locked while voting is open." : "This election is over. These answers are kept as a record only; they don't carry over. A new election starts with a clean list."}</p>`}
+          ${invited.length ? html`<h3 style="margin:14px 0 4px">Nominated, not in the app yet</h3><div class="list">${invited.map(n => html`<div class="item"><div class="grow"><b>${n.name}</b><div class="small muted">${n.count} nomination${n.count === 1 ? "" : "s"} · ${n.has_email ? "Emailed to join and answer" : "No email on the contact list: reach them another way"}</div></div></div>`)}</div>
+            <p class="small muted" style="margin:6px 0 0">When they join with their employee number, they move to the list above and answer in the app.</p>` : ""}
           <p class="small muted" style="margin:10px 0 0">Members don't see nomination counts, or anyone who hasn't accepted. Nominees answer in the app or from their email; if someone tells you in person, mark it here. Every answer is recorded.</p></div>
         ${A && e.state === "nominating" ? html`<button class="btn btn-ghost btn-block" id="closeNom">Close nominations now</button>` : ""}
         ${A && e.state === "confirming" ? html`<form class="card" id="openF"><h2 style="margin-top:0">Open the vote</h2>
@@ -1297,15 +1304,31 @@ async function viewElection(id) {
             <button class="btn btn-primary btn-block" ${accepted.length ? "" : "disabled"}>Open the secret-ballot vote</button></form>` : ""}
         ${A && !["voting", "closed", "cancelled"].includes(e.state) ? html`<button class="btn btn-ghost btn-block" id="cancelEl" style="margin-top:8px">Cancel this election</button>` : ""}
       </section>` : ""}`,
-    mount(root) {
-      const nomSel = $("#nom", root), nomMsg = $("#nomDeclined", root);
-      const declinedMsg = v => v === S.me.id ? "You declined the nomination for this election. To run, accept it above instead." : `${nameFor(v)} has declined the nomination for this election.`;
-      const blockMsg = v => declined.has(v) ? declinedMsg(v) : notOnDues.has(v) ? `${v === S.me.id ? "You aren't" : nameFor(v) + " isn't"} on the current dues list, so ${v === S.me.id ? "you" : "they"} can't be nominated (By-Law 10: members in good standing).` : "";
-      if (nomSel) nomSel.onchange = () => { const m = blockMsg(nomSel.value); nomMsg.hidden = !m; nomMsg.textContent = m; $("#nomF button", root).disabled = !!m; };
+    async mount(root) {
+      const nomQ = $("#nomQ", root), nomSug = $("#nomSug", root), nomMsg = $("#nomDeclined", root), nomBtn = $("#nomF button.btn-primary", root);
+      let picked = null;
+      const choose = c => { picked = c; nomQ.value = c.name; nomSug.innerHTML = "";
+        const m = c.declined ? (c.key === "u:" + S.me.id ? "You declined the nomination for this election. To run, accept it above instead." : `${c.name} has declined the nomination for this election.`) : "";
+        nomMsg.hidden = !m; nomMsg.textContent = m; nomBtn.disabled = !!m;
+        if (!m && !c.joined) { nomMsg.hidden = false; nomMsg.className = "note small"; nomMsg.textContent = `${c.name} hasn't joined the app yet. We'll email them to accept or decline, which invites them to join.`; } else nomMsg.className = "err small"; };
+      if (nomQ) {
+        const cands = await api.elections.candidates(id).catch(() => []);
+        const nn = t => (t || "").toLowerCase().replace(/[^a-z ]/g, "");
+        nomQ.oninput = () => { picked = null; nomBtn.disabled = true; nomMsg.hidden = true;
+          const toks = nn(nomQ.value).split(/\s+/).filter(Boolean);
+          if (!toks.length || nn(nomQ.value).replace(/ /g, "").length < 2) { nomSug.innerHTML = ""; return; }
+          const hits = cands.filter(c => { const w = nn(c.name).split(/\s+/).concat(c.alts || []); return toks.every(t => w.some(x => x.startsWith(t))); }).slice(0, 8);
+          nomSug.innerHTML = rend(html`${hits.map((c, k) => html`<button type="button" class="item" data-ck="${k}" style="width:100%;text-align:left;border:0;background:none;font:inherit;padding:8px 4px">${c.name}${c.declined ? html` <span class="muted small">(declined)</span>` : !c.joined ? html` <span class="muted small">(not in the app yet)</span>` : ""}</button>`)}`);
+          $$("[data-ck]", nomSug).forEach(b => b.onclick = () => choose(hits[+b.dataset.ck]));
+        };
+        $("#nomMe", root).onclick = () => { const me = cands.find(c => c.key === "u:" + S.me.id); if (me) choose(me); else toast("You aren't on the current dues list, so you can't be nominated (By-Law 10)."); };
+      }
       $("#nomF", root)?.addEventListener("submit", async ev => {
-        ev.preventDefault(); const v = $("#nom", root).value; if (!v) return;
-        if (blockMsg(v)) return toast(blockMsg(v), 6000);
-        try { await busy(ev.submitter, () => api.elections.nominate(id, v)); api.push.notify("election_nominated", id).catch(() => {}); toast("Nomination saved: " + nameFor(v) + (v === S.me.id ? "" : ". They'll be asked to accept.")); render(); } catch (err) { toast(err.message); }
+        ev.preventDefault(); if (!picked || picked.declined) return;
+        try {
+          await busy(ev.submitter, () => api.elections.nominateKey(id, picked.key)); api.push.notify("election_nominated", id).catch(() => {});
+          toast("Nomination saved: " + picked.name + (picked.key === "u:" + S.me.id ? "" : picked.joined ? ". They'll be asked to accept." : ". We'll email them to accept, which invites them to join."), 5000); render();
+        } catch (err) { toast(err.message, 6000); }
       });
       $$("[data-ans]", root).forEach(b => b.onclick = () => busy(b, () => api.elections.setNominee(id, b.dataset.u, b.dataset.ans)).then(render).catch(err => toast(err.message, 6000)));
       $("#addNb", root)?.addEventListener("click", ev => { const v = $("#addN", root).value; if (!v) return; busy(ev.currentTarget, () => api.elections.setNominee(id, v, "pending")).then(() => { api.push.notify("election_nominee_added", id, v).catch(() => {}); render(); }).catch(err => toast(err.message)); });

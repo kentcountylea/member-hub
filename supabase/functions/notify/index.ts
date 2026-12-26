@@ -173,8 +173,20 @@ Deno.serve(async (req) => {
       if (!e || e.status !== "nominating" || e.poll_id) return json({ error: "Not allowed" }, 403);
       let nominee: string | null = null;
       if (type === "election_nominated") {
-        const { data: n } = await db.from("election_nominations").select("nominee_id").eq("election_id", id).eq("nominator_id", me.id).maybeSingle();
+        const { data: n } = await db.from("election_nominations").select("nominee_id, nominee_roster_id").eq("election_id", id).eq("nominator_id", me.id).maybeSingle();
         nominee = n?.nominee_id ?? null;
+        if (!nominee && n?.nominee_roster_id) {
+          // Nominated someone who hasn't joined the app: email them at the contact-list address; the buttons take them to join.
+          if (!(await once(db, `nominated:${id}:r${n.nominee_roster_id}`))) return json({ sent: 0 });
+          const { data: rr } = await db.from("member_roster").select("email, full_name").eq("id", n.nominee_roster_id).single();
+          const answerBy = new Date(e.nominations_close) > new Date() ? detroit(e.nominations_close) : "as soon as you can";
+          const emailed = mailer && rr?.email ? await sendMail([rr.email], { subject: "You've been nominated for " + short(e.seat, 80),
+            lines: ["You've been nominated for " + e.seat, `A member nominated you for the ${e.seat} seat on the board. Do you accept the nomination?`,
+              `Answer in the KCSO FOPLC Member Hub, the union's app. If you haven't joined yet, it takes about two minutes with your County employee number (it's on your paystub). Please answer by ${answerBy}.`,
+              "If you accept, your name goes on the ballot. If you decline, you won't be on it."],
+            buttons: [{ label: "Accept", url: APP_URL + "?election=" + id + "&answer=accept" }, { label: "Decline", url: APP_URL + "?election=" + id + "&answer=decline", plain: true }] }) : 0;
+          return json({ sent: 0, emailed });
+        }
       } else {
         if (!isBoard) return json({ error: "Not allowed" }, 403);
         nominee = typeof who === "string" ? who : null;
