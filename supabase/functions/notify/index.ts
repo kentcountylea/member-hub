@@ -45,6 +45,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const detroit = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 // ---- Email look: navy banner with the union logo, white card, gold buttons, footer ----
 // notify and event-reminders carry the same copy of this block: change both together.
+// Replies go to CONTACT: the sending Gmail isn't monitored.
 const SIGN_OFF = "KCSO FOPLC";
 const CONTACT = "kentcountylea@gmail.com";
 const CONFIDENTIAL = "Union business. Confidential and for members only.";
@@ -100,7 +101,7 @@ async function sendMail(to: string[], m: Mail): Promise<number> {
   for (let i = 0; i < list.length; i += 50) {
     const batch = list.slice(i, i + 50);
     try {
-      await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject: m.subject, html, text } : { from, to: from, bcc: batch, subject: m.subject, html, text });
+      await mailer.sendMail(batch.length === 1 ? { from, replyTo: CONTACT, to: batch[0], subject: m.subject, html, text } : { from, replyTo: CONTACT, to: from, bcc: batch, subject: m.subject, html, text });
       sent += batch.length;
     } catch (e) { console.error("email failed", (e as Error).message); }
   }

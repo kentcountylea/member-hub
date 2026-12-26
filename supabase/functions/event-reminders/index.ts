@@ -138,6 +138,7 @@ const mailer = MAIL_USER && MAIL_PASS
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 // ---- Email look: navy banner with the union logo, white card, gold buttons, footer ----
 // notify and event-reminders carry the same copy of this block: change both together.
+// Replies go to CONTACT: the sending Gmail isn't monitored.
 const SIGN_OFF = "KCSO FOPLC";
 const CONTACT = "kentcountylea@gmail.com";
 const CONFIDENTIAL = "Union business. Confidential and for members only.";
@@ -224,7 +225,7 @@ async function remindVoters(now: Date) {
         foot: "Sent because you haven't voted yet. Once you vote, the reminders stop." });
       for (let i = 0; i < to.length; i += 50) {
         const batch = to.slice(i, i + 50);
-        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
+        try { await mailer.sendMail(batch.length === 1 ? { from, replyTo: CONTACT, to: batch[0], subject, html, text } : { from, replyTo: CONTACT, to: from, bcc: batch, subject, html, text }); }
         catch (e) { console.error("reminder email failed", (e as Error).message); }
       }
     }
@@ -264,7 +265,7 @@ async function announceNominations(now: Date) {
       const { html, text } = render({ subject, lines, button: { label: "Make a nomination", url } });
       for (let i = 0; i < to.length; i += 50) {
         const batch = to.slice(i, i + 50);
-        try { await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject, html, text } : { from, to: from, bcc: batch, subject, html, text }); }
+        try { await mailer.sendMail(batch.length === 1 ? { from, replyTo: CONTACT, to: batch[0], subject, html, text } : { from, replyTo: CONTACT, to: from, bcc: batch, subject, html, text }); }
         catch (err) { console.error("nominations email failed", (err as Error).message); }
       }
     }
