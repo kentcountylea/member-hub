@@ -521,10 +521,15 @@ drop trigger if exists protect_profile on public.profiles;
 create trigger protect_profile before update on public.profiles
   for each row execute function public.protect_profile_fields();
 
+-- Job title (section 42): Road Patrol, Dispatch or Sergeant. Members set their own; admins set anyone's.
+alter table public.profiles add column if not exists job text;
+alter table public.profiles drop constraint if exists profiles_job_check;
+alter table public.profiles add constraint profiles_job_check check (job in ('Road Patrol', 'Dispatch', 'Sergeant'));
+
 -- Names everyone can see (no emails, phones, or badge numbers).
 alter table public.profiles add column if not exists avatar_path text;
 create or replace view public.member_directory as
-  select id, full_name, role, title, preferred_name, public.display_name(full_name, preferred_name) as display_name, avatar_path
+  select id, full_name, role, title, preferred_name, public.display_name(full_name, preferred_name) as display_name, avatar_path, job
   from public.profiles where active and public.is_member();
 
 -- ---------------------------------------------------------------------
@@ -2163,7 +2168,7 @@ grant execute on function public.ia_link_member(uuid, uuid) to authenticated;
 alter table public.profiles add column if not exists avatar_path text;
 
 create or replace view public.member_directory as
-  select id, full_name, role, title, preferred_name, public.display_name(full_name, preferred_name) as display_name, avatar_path
+  select id, full_name, role, title, preferred_name, public.display_name(full_name, preferred_name) as display_name, avatar_path, job
   from public.profiles where active and public.is_member();
 
 create or replace function public.set_my_avatar(p_path text) returns void
@@ -3114,13 +3119,13 @@ create policy "roster admin" on public.member_roster for all using (public.is_ad
 -- Roster with who has joined, and their dues status (section 35).
 drop function if exists public.roster_list();
 create or replace function public.roster_list() returns table (id bigint, full_name text, email text, phone text, unit text,
-  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz, dues_status text, review text)
+  invite_code text, invited_at timestamptz, joined_id uuid, joined_at timestamptz, dues_status text, review text, job text)
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.is_admin() then raise exception 'Administrators only.'; end if;
   return query
     select r.id, r.full_name, r.email, r.phone, r.unit, r.invite_code, r.invited_at, j.id, j.created_at, r.dues_status,
-           public.dues_exception_for(r.full_name)
+           public.dues_exception_for(r.full_name), r.job
       from public.member_roster r
       left join lateral (
         select p.id, p.created_at from public.profiles p
@@ -3972,6 +3977,7 @@ begin
     from public.dues_list d
    where not exists (select 1 from public.member_roster r where r.employee_id = d.employee_id);
   get diagnostics added = row_count;
+  update public.member_roster set job = 'Dispatch' where job is null and unit = 'Dispatch';
   return jsonb_build_object(
     'dues', (select count(*) from public.dues_list),
     'pay_period', (select max(pay_period) from public.dues_list),
@@ -4511,3 +4517,69 @@ begin
   update public.election_nominations set nominee_id = p_user, nominee_roster_id = null where nominee_roster_id = v_r;
 end $$;
 revoke all on function public.election_link_new_member(uuid) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- 42. JOB TITLE: Road Patrol, Dispatch or Sergeant
+--     Members pick their own (Profile, or when they sign up). Administrators
+--     set anyone's, including people on the roster who haven't joined yet;
+--     it carries over when they join. Dispatch on the dues list fills in Dispatch.
+-- ---------------------------------------------------------------------
+alter table public.member_roster add column if not exists job text;
+alter table public.member_roster drop constraint if exists member_roster_job_check;
+alter table public.member_roster add constraint member_roster_job_check check (job in ('Road Patrol', 'Dispatch', 'Sergeant'));
+
+create or replace function public.admin_set_job(p_id uuid, p_job text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_old text; v_full text; v_new text := nullif(trim(coalesce(p_job, '')), '');
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can change this.'; end if;
+  if v_new is not null and v_new not in ('Road Patrol', 'Dispatch', 'Sergeant') then raise exception 'Pick Road Patrol, Dispatch or Sergeant.'; end if;
+  select job, full_name into v_old, v_full from public.profiles where id = p_id;
+  if not found then raise exception 'Member not found.'; end if;
+  if v_old is not distinct from v_new then return; end if;
+  update public.profiles set job = v_new where id = p_id;
+  perform public.log_action('member.job', jsonb_build_object('member', v_full, 'job', coalesce(v_old, 'none') || ' → ' || coalesce(v_new, 'none')));
+end $$;
+revoke all on function public.admin_set_job(uuid, text) from public, anon;
+grant execute on function public.admin_set_job(uuid, text) to authenticated;
+
+create or replace function public.roster_set_job(p_id bigint, p_job text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_old text; v_full text; v_new text := nullif(trim(coalesce(p_job, '')), '');
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  if v_new is not null and v_new not in ('Road Patrol', 'Dispatch', 'Sergeant') then raise exception 'Pick Road Patrol, Dispatch or Sergeant.'; end if;
+  select job, full_name into v_old, v_full from public.member_roster where id = p_id for update;
+  if not found then raise exception 'Not on the roster.'; end if;
+  if v_old is not distinct from v_new then return; end if;
+  update public.member_roster set job = v_new where id = p_id;
+  perform public.log_action('roster.job', jsonb_build_object('name', v_full, 'job', coalesce(v_old, 'none') || ' → ' || coalesce(v_new, 'none')));
+end $$;
+revoke all on function public.roster_set_job(bigint, text) from public, anon;
+grant execute on function public.roster_set_job(bigint, text) to authenticated;
+
+-- On sign-up: the job they picked, else the one on their roster row, else Dispatch from the dues list.
+-- Runs after handle_new_user (triggers fire in name order).
+create or replace function public.set_job_on_signup() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_job text := nullif(trim(coalesce(new.raw_user_meta_data->>'job', '')), '');
+begin
+  if v_job is not null and v_job not in ('Road Patrol', 'Dispatch', 'Sergeant') then v_job := null; end if;
+  update public.profiles p set job = coalesce(v_job,
+      (select r.job from public.member_roster r
+        where r.job is not null and ((p.dues_employee_id is not null and r.employee_id = p.dues_employee_id) or (r.email is not null and lower(r.email) = lower(p.email)))
+        order by r.id limit 1),
+      (select 'Dispatch' from public.dues_list d where d.employee_id = p.dues_employee_id and d.unit = 'Dispatch' limit 1))
+   where p.id = new.id and p.job is null;
+  return new;
+exception when others then return new;   -- never block a sign-up over a job title
+end $$;
+revoke all on function public.set_job_on_signup() from public, anon, authenticated;
+drop trigger if exists zz_set_job_on_signup on auth.users;
+create trigger zz_set_job_on_signup after insert on auth.users
+  for each row execute function public.set_job_on_signup();
+
+-- Dispatch on the dues list starts as Dispatch (anyone can change it).
+update public.member_roster set job = 'Dispatch' where job is null and unit = 'Dispatch';
+update public.profiles p set job = 'Dispatch'
+ where p.job is null and exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id and d.unit = 'Dispatch');

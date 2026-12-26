@@ -296,8 +296,8 @@ export const api = {
   },
   async birthdaysToday() { const t = new Date(), md = `${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; return wait(isBoard() ? db.profiles.filter(p => p.active && p.birth_date && p.birth_date.slice(5) === md).map(p => ({ id: p.id, name: p.preferred_name ? p.preferred_name + " " + p.full_name.split(" ").slice(-1)[0] : p.full_name })) : []); },
   async birthDateOf(id) { return wait(db.profiles.find(p => p.id === id)?.birth_date || null); },
-  async updateMe(f) { Object.assign(me(), { full_name: f.full_name, preferred_name: f.preferred_name || null, phone: f.phone }); save(); },
-  async directoryNames() { return wait(db.profiles.filter(p => p.active).map(({ id, full_name, role, title, preferred_name, avatar_path }) => ({ id, full_name, role, title, preferred_name, avatar_path }))); },
+  async updateMe(f) { Object.assign(me(), { full_name: f.full_name, preferred_name: f.preferred_name || null, phone: f.phone, job: f.job || null }); save(); },
+  async directoryNames() { return wait(db.profiles.filter(p => p.active).map(({ id, full_name, role, title, preferred_name, avatar_path, job }) => ({ id, full_name, role, title, preferred_name, avatar_path, job }))); },
 
   announcements: {
     async list() { return wait([...db.announcements].sort((a, b) => (b.pinned - a.pinned) || b.created_at.localeCompare(a.created_at))); },
@@ -542,7 +542,8 @@ export const api = {
     async setContact(id, email, phone) { const r = this._d().find(x => x.id === id); email = (email || "").trim() || null;
       if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("That email address doesn't look right.");
       if (email && this._d().some(x => x.id !== id && (x.email || "").toLowerCase() === email.toLowerCase())) throw new Error("Someone else on the list already has that email.");
-      r.email = email; r.phone = (phone || "").trim() || null; save(); return wait(); }
+      r.email = email; r.phone = (phone || "").trim() || null; save(); return wait(); },
+    async setJob(id, job) { const r = this._d().find(x => x.id === id); r.job = job || null; save(); return wait(); }
   },
   async markHandled(id) { const t = (db.threads || []).find(x => x.id === id); if (t) { t.awaiting_board = false; save(); } },
   dm: {
@@ -681,6 +682,7 @@ export const api = {
         suggestions: db.ia.filter(like).map(pick), unlinked: db.ia.filter(c => !c.member_id).map(pick) });
     },
     async linkCase(caseId, memberId) { need(isAdmin(), "Not allowed"); db.ia ||= demoCases(); db.ia.find(c => c.id === caseId).member_id = memberId; save(); },
+    async setJob(id, job) { const p = db.profiles.find(x => x.id === id); if (p) p.job = job || null; save(); return wait(); },
     async setPreferredName(id, name) {
       need(isAdmin(), "Only an administrator can change this."); await wait(); const u = db.profiles.find(x => x.id === id); if (!u) throw new Error("Member not found.");
       u.preferred_name = (name || "").trim() || null; save();

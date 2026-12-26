@@ -478,6 +478,9 @@ function showJoinDetails(panel, code, inv) {
         <div class="hint">${SEN_HINT}</div>
         <label for="bd">Badge / employee # <span class="muted">(optional)</span></label><input id="bd" value="${inv.badge_number || ""}" ${inv.badge_number ? "readonly" : ""}>
       </fieldset>
+      <fieldset class="su-group"><legend>Job</legend>
+        <label for="sjob">What's your job? <span class="muted">(optional)</span></label>${jobSelect("sjob", "", "Pick one")}
+      </fieldset>
       <fieldset class="su-group"><legend>Contact</legend>
         <label for="mph">Mobile phone <span class="req">(required)</span></label><input id="mph" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
         <div class="hint">Only the board can see your phone number.</div>
@@ -523,7 +526,7 @@ function showJoinDetails(panel, code, inv) {
         const st = await busy(e.submitter, () => api.checkSeniority(code, $("#nm").value.trim(), sd));
         if (!await confirmSeniority(st)) { $("#sd").focus(); return; }
       }
-      const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value }));
+      const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value, job: $("#sjob")?.value || null }));
       if (!r.needsConfirm) setTimeout(() => api.push.notify("new_member", null).catch(() => {}), 1500);
       if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>`);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
@@ -2117,7 +2120,7 @@ async function viewDirectory() {
       ${isBoard() ? "" : html`<p class="small muted" style="margin:12px 2px">For private questions, use <a href="#/board">Message the board</a>. You can send it to the whole board or to one board member.</p>`}
       ${list.map((b, i) => html`${i === 0 || groupOf(list[i - 1]) !== groupOf(b) ? html`<div class="section-title dir-group" style="margin-top:14px"><h2>${groupOf(b)}</h2></div>` : ""}<div class="card"><div class="row">${photoOf(b.profile_id && S.names.get(b.profile_id)?.avatar_path, b.name, 48)}
         <div class="grow"><b>${b.name}</b>${b.invite_code ? html` <span class="badge b-pending">Invited</span>` : ""}
-          <div class="small muted">${b.invite_code ? (b.title ? b.title + " · hasn't joined yet" : "Hasn't joined yet") : b.title || "Board member"}</div>
+          <div class="small muted">${b.invite_code ? (b.title ? b.title + " · hasn't joined yet" : "Hasn't joined yet") : (b.title || "Board member") + (S.names.get(b.profile_id)?.job ? " · " + S.names.get(b.profile_id).job : "")}</div>
           ${b.note ? html`<div class="small" style="margin-top:4px">${b.note}</div>` : ""}</div>
 </div>
         ${b.invite_code || b === mine ? "" : contactBtns(b, b.profile_id ? (isBoard()
@@ -2184,6 +2187,7 @@ function viewProfile() {
       <form class="card" id="pf"><label for="n">Legal name</label><input id="n" value="${S.me.full_name}" required>
         <label for="pn">What do you like to be called? <span class="muted">(optional)</span></label><input id="pn" maxlength="60" value="${S.me.preferred_name || ""}" placeholder="e.g. Bob">
         <div class="hint">Other members will see you as <b id="pnv">${dispName(S.me)}</b>.</div>
+        <label for="pjob">Job</label>${jobSelect("pjob", S.me.job, "Pick one")}
         <label for="ph">Mobile phone <span class="muted">(visible to board only)</span></label><input id="ph" value="${S.me.phone || ""}" type="tel" autocomplete="tel" required pattern="[^0-9]*([0-9][^0-9]*){10,15}" title="Enter a 10-digit phone number" placeholder="616-555-0100">
         <label>Email</label><input value="${S.me.email || ""}" disabled><div class="hint">To change your email or badge number, contact an administrator.</div>
         <label>County employee number</label><input value="${S.me.dues_employee_id || "Not linked yet"}" disabled><div class="hint">From the union's dues list. Contact an administrator if it's wrong.</div>
@@ -2210,7 +2214,7 @@ function viewProfile() {
         if (!await confirmBox("Remove your photo?", "Your initials will show instead.", "Remove", true)) return;
         await api.avatar.set(null, S.me.avatar_path); await loadMe(); toast("Photo removed"); render();
       });
-      $("#pf", root).onsubmit = async e => { e.preventDefault(); await busy(e.submitter, () => api.updateMe({ full_name: $("#n", root).value.trim(), preferred_name: $("#pn", root).value.trim(), phone: $("#ph", root).value.trim() })); await loadMe(); toast("Saved"); };
+      $("#pf", root).onsubmit = async e => { e.preventDefault(); await busy(e.submitter, () => api.updateMe({ full_name: $("#n", root).value.trim(), preferred_name: $("#pn", root).value.trim(), phone: $("#ph", root).value.trim(), job: $("#pjob", root).value })); await loadMe(); toast("Saved"); };
       $("#sf", root).onsubmit = async e => {
         e.preventDefault(); const d = $("#sdv", root).value;
         const st = await busy(e.submitter, () => api.mySeniority(d, false));
@@ -3774,6 +3778,13 @@ function nameMatch(text, words) {
   return words.every(w => t.includes(w) || [...(NICKNAMES.get(w) || [])].some(n => tw.has(n)));
 }
 
+// Job title: what someone does. Members pick their own; administrators set anyone's.
+const JOBS = ["Road Patrol", "Dispatch", "Sergeant"];
+const jobSelect = (id, val, none = "Not set") => html`<select id="${id}"><option value="">${none}</option>${JOBS.map(j => html`<option ${val === j ? "selected" : ""}>${j}</option>`)}</select>`;
+let jobFilter = "";
+const jobFilters = () => html`<div class="seg" style="margin-top:10px" aria-label="Show only">${[["", "All jobs"], ...JOBS.map(j => [j, j])].map(([k, l]) => html`<button type="button" data-jf="${k}" class="${jobFilter === k ? "on" : ""}">${l}</button>`)}</div>`;
+const mountJobFilters = root => $$("[data-jf]", root).forEach(b => b.onclick = () => { jobFilter = b.dataset.jf; render(); });
+
 // Admin: one plain page for every board member. Tools show by level: Setup, posts and the
 // not-joined list are for administrators only.
 async function viewAdmin() {
@@ -3794,9 +3805,9 @@ async function viewAdmin() {
     offDues && ["#/admin/members", s(offDues, "1 account isn't on the dues list", "# accounts aren't on the dues list"), "They can't vote until this is checked"],
   ].filter(Boolean);
   const people = [
-    ...members.map(m => ({ name: m.full_name, sub: [m.preferred_name ? "Goes by " + m.preferred_name : "", typeLabel(m), m.active ? "" : "Turned off", m.badge_number ? "#" + m.badge_number : ""].filter(Boolean).join(" · "),
-      href: "#/admin/member/" + m.id, find: [m.full_name, m.preferred_name, m.email, m.badge_number].join(" ") })),
-    ...roster.filter(r => !r.joined_id).map(r => ({ name: r.full_name, sub: "Hasn't joined the app yet" + (r.unit ? " · " + r.unit : ""), href: "#/admin/person/" + r.id, find: [r.full_name, r.email, r.unit].join(" ") })),
+    ...members.map(m => ({ name: m.full_name, sub: [m.preferred_name ? "Goes by " + m.preferred_name : "", typeLabel(m), m.job, m.active ? "" : "Turned off", m.badge_number ? "#" + m.badge_number : ""].filter(Boolean).join(" · "),
+      href: "#/admin/member/" + m.id, find: [m.full_name, m.preferred_name, m.email, m.badge_number, m.job].join(" ") })),
+    ...roster.filter(r => !r.joined_id).map(r => ({ name: r.full_name, sub: "Hasn't joined the app yet" + (r.job ? " · " + r.job : r.unit ? " · " + r.unit : ""), href: "#/admin/person/" + r.id, find: [r.full_name, r.email, r.unit, r.job].join(" ") })),
     ...invited.map(i => ({ name: i.full_name, sub: "Invited " + fmtDay(i.created_at) + ", hasn't joined yet" + (i.badge_number ? " · #" + i.badge_number : ""), href: "#/admin/invites", find: [i.full_name, i.email, i.badge_number].join(" ") })),
   ].sort((a, b) => a.name.localeCompare(b.name));
   const big = (href, label, sub, n = 0) => html`<a class="big-btn" href="${href}"><b>${label}${n ? html` <span class="badge b-rejected">${n}</span>` : ""}</b><span>${sub}</span></a>`;
@@ -3878,17 +3889,18 @@ async function viewRosterPerson(id) {
     body: html`<div class="card member-page">
         <p style="margin:0 0 8px"><span class="badge b-pending">Hasn't joined the app yet</span>${r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}</p>
         ${r.email || r.phone ? contactBtns(r) : ""}
-        <p class="small muted">${[r.email || "No email on file", r.phone, r.unit].filter(Boolean).join(" · ")}<br>${r.invited_at ? "Invited " + ago(r.invited_at) + "." : "Not invited yet."}</p>
-        <div class="btn-row"><button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button><button class="btn btn-ghost" id="pedit">Edit email and phone</button></div>
+        <p class="small muted"><b>${r.job || "Job not set"}</b><br>${[r.email || "No email on file", r.phone, r.unit].filter(Boolean).join(" · ")}<br>${r.invited_at ? "Invited " + ago(r.invited_at) + "." : "Not invited yet."}</p>
+        <div class="btn-row"><button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button><button class="btn btn-ghost" id="pedit">Edit details</button></div>
         <div class="hint">Sends their personal invite by email or text. It works once, for them only.</div></div>`,
     mount(root) {
       $("#pinv", root).onclick = async e => { const code = await busy(e.currentTarget, () => api.roster.invite(r.id)); sendRosterInvite(r, code); e.currentTarget.textContent = "Send the invite again"; };
-      $("#pedit", root).onclick = () => modal(html`<h2>Email and phone</h2><p class="small muted">For ${r.full_name}. Used to send their invite. Saved right away and recorded in the audit log.</p>
+      $("#pedit", root).onclick = () => modal(html`<h2>Details</h2><p class="small muted">For ${r.full_name}. Email and phone are used to send their invite. Saved right away and recorded in the audit log.</p>
         <form id="cf"><label for="ce">Email</label><input id="ce" type="email" maxlength="254" autocomplete="off" value="${r.email || ""}" placeholder="name@example.com">
         <label for="cp">Cell phone</label><input id="cp" type="tel" maxlength="30" autocomplete="off" value="${r.phone || ""}" placeholder="(616) 555-0100">
+        <label for="cj">Job</label>${jobSelect("cj", r.job)}<div class="hint">Carries over when they join the app.</div>
         <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Save</button></div></form>`,
         (md, close) => { $("#cf", md).onsubmit = async e => { e.preventDefault();
-          try { await busy(e.submitter || $("#cf .btn-primary", md), () => api.roster.setContact(r.id, $("#ce", md).value, $("#cp", md).value)); close(); toast("Saved"); render(); } catch { /* busy() already showed the error */ } }; });
+          try { await busy(e.submitter || $("#cf .btn-primary", md), async () => { await api.roster.setContact(r.id, $("#ce", md).value, $("#cp", md).value); if ($("#cj", md).value !== (r.job || "")) await api.roster.setJob(r.id, $("#cj", md).value); }); close(); toast("Saved"); render(); } catch { /* busy() already showed the error */ } }; });
     }
   };
 }
@@ -4102,22 +4114,24 @@ async function viewRoster() {
   if (!(rosterFilter === "dues" && offDues) && !(rosterFilter === "noemail" && noEmail)) rosterFilter = "not";
   const REVIEW = { keep: ["b-open", "Kept: member"], quit: ["b-closed", "Quit"], retired: ["b-closed", "Retired"], unknown: ["b-pending", "Status unknown"] };
   const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "noemail" ? !r.joined_id && !(r.email || "").trim() : rosterFilter === "not" ? !r.joined_id : r.joined_id))
-    && (!q || nameMatch([r.full_name, r.email, r.unit].join(" "), q.split(/[\s,]+/).filter(Boolean))));
+    && (!jobFilter || r.job === jobFilter) && (!q || nameMatch([r.full_name, r.email, r.unit, r.job].join(" "), q.split(/[\s,]+/).filter(Boolean))));
   const pct = all.length ? Math.round(joined / all.length * 100) : 0;
   return {
     title: "Members", back: true,
     body: html`${membersTabs("not")}<div class="card"><div class="row" style="justify-content:space-between"><b>${joined} of ${all.length} members have joined</b><span class="muted">${pct}%</span></div>
         <div class="meter" style="margin-top:8px"><span style="width:${pct}%"></span></div>
         <p class="small muted" style="margin:8px 0 0">From the union's member list. Only administrators can see this page. Tap <b>Invite</b> to send someone their personal invite by email or text.</p></div>
-      <input id="rq" type="search" placeholder="Search name, email or Dispatch" value="${rosterQuery}">
+      <input id="rq" type="search" placeholder="Search name, email or job" value="${rosterQuery}">
+      ${jobFilters()}
       ${offDues || noEmail ? html`<div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ...(noEmail ? [["noemail", `No email (${noEmail})`]] : []), ...(offDues ? [["dues", `Not on dues list (${offDues})`]] : [])].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>` : ""}
       ${list.length ? html`<div class="card list">${list.map(r => html`<div class="item">
-          <div class="grow"><a href="${r.joined_id ? "#/admin/member/" + r.joined_id : "#/admin/person/" + r.id}" style="color:inherit;text-decoration:none"><b>${r.full_name}</b></a>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
+          <div class="grow"><a href="${r.joined_id ? "#/admin/member/" + r.joined_id : "#/admin/person/" + r.id}" style="color:inherit;text-decoration:none"><b>${r.full_name}</b></a>${r.job ? html` <span class="badge">${r.job}</span>` : r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
             <div class="small muted">${r.email || "No email"}${r.joined_id ? html` · <span class="ok-text">✓ Joined ${fmtDay(r.joined_at)}</span>` : r.invited_at ? ` · Invited ${ago(r.invited_at)}` : ""}</div></div>
           ${r.joined_id ? "" : html`<button class="btn btn-sm ${r.invited_at ? "btn-ghost" : "btn-primary"}" data-rinv="${r.id}">${r.invited_at ? "Resend" : "Invite"}</button>`}</div>`)}</div>`
         : html`<div class="empty">${rosterFilter === "not" && !q ? "Everyone on the list has joined. 🎉" : "No one matches."}</div>`}`,
     mount(root) {
       $$("[data-rf]", root).forEach(b => b.onclick = () => { rosterFilter = b.dataset.rf; render(); });
+      mountJobFilters(root);
       let t; $("#rq", root).oninput = e => { clearTimeout(t); t = setTimeout(async () => { rosterQuery = e.target.value; await render(); const n = $("#rq"); n?.focus(); n?.setSelectionRange(n.value.length, n.value.length); }, 300); };
       $$("[data-rinv]", root).forEach(b => b.onclick = async () => {
         const r = all.find(x => String(x.id) === b.dataset.rinv);
@@ -4159,20 +4173,22 @@ async function viewAdminMembers() {
   const duesOf = m => dues?.loaded ? dues.accounts?.[m.id] : null;
   const notFound = members.filter(m => m.active && duesOf(m)?.status === "not_found");
   const q = memberQuery.toLowerCase();
-  const list = members.filter(m => !q || nameMatch([m.full_name, m.preferred_name, m.email, m.badge_number, m.title].join(" "), q.split(/[\s,]+/).filter(Boolean)));
-  const pending = invites.filter(i => !i.used_by && !i.revoked && (!i.expires_at || new Date(i.expires_at) > new Date()) && i.full_name
+  const list = members.filter(m => (!jobFilter || m.job === jobFilter) && (!q || nameMatch([m.full_name, m.preferred_name, m.email, m.badge_number, m.title, m.job].join(" "), q.split(/[\s,]+/).filter(Boolean))));
+  const pending = invites.filter(i => !jobFilter && !i.used_by && !i.revoked && (!i.expires_at || new Date(i.expires_at) > new Date()) && i.full_name
     && (!q || nameMatch([i.full_name, i.badge_number, i.email].join(" "), q.split(/[\s,]+/).filter(Boolean))));
   return {
     title: "Members", back: true,
     body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), check <b>Verified member</b> on their page.</div></div>` : ""}
-      <input id="q" type="search" placeholder="Search name, email, badge…" value="${memberQuery}">
+      <input id="q" type="search" placeholder="Search name, email, badge, job…" value="${memberQuery}">
+      ${jobFilters()}
       <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">Invite someone</a></div>
       <p class="small muted" style="margin:10px 2px"><b>Member</b>: reads, votes and posts. <b>Board</b>: trustees; board tools, IA cases and Board chat. <b>Executive board</b>: President, Vice President, Secretary and Treasurer; also sees executive-only IA cases and messages. <b>Admin</b>: everything, including votes, invites and approvals. An admin who holds a board seat also gets that seat's access.</p>
       <div class="card list">${list.map(m => html`<a class="item" href="#/admin/member/${m.id}"><div class="grow"><b>${m.full_name}</b>${m.preferred_name ? html` <span class="muted">(${m.preferred_name})</span>` : ""}
-        <div class="small muted"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.email || ""}${m.badge_number ? " · #" + m.badge_number : ""}</div>${m.seniority_check === "differs" ? html`<span class="badge b-pending">Seniority date differs from list</span>` : ""}${m.active && duesOf(m)?.status === "not_found" ? html` <span class="badge b-rejected">Not on dues list</span>` : ""}</div><div class="badge-stack"><span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Disabled"}</span><span class="badge ${m.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(m.role)}</span></div></a>`)}
+        <div class="small muted"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""}${m.job ? " · " + m.job : ""} · ${m.email || ""}${m.badge_number ? " · #" + m.badge_number : ""}</div>${m.seniority_check === "differs" ? html`<span class="badge b-pending">Seniority date differs from list</span>` : ""}${m.active && duesOf(m)?.status === "not_found" ? html` <span class="badge b-rejected">Not on dues list</span>` : ""}</div><div class="badge-stack"><span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Disabled"}</span><span class="badge ${m.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(m.role)}</span></div></a>`)}
         ${pending.map(i => html`<a class="item" href="#/admin/invites"><div class="grow"><b>${i.full_name}</b><div class="small muted">Invited ${fmtDay(i.created_at)}, hasn't joined yet${i.badge_number ? " · #" + i.badge_number : ""}</div></div><div class="badge-stack"><span class="badge b-pending">Pending</span><span class="badge ${i.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(i.role)}</span></div></a>`)}</div>
       <p class="small muted center">${members.filter(m => m.active).length} active · ${pending.length} pending · ${members.filter(m => !m.active).length} disabled</p>`,
     mount(root) {
+      mountJobFilters(root);
       const q = $("#q", root); q.oninput = () => { memberQuery = q.value; clearTimeout(q._t); q._t = setTimeout(() => render().then(() => { const n = $("#q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }), 350); };
     }
   };
@@ -4189,9 +4205,10 @@ async function viewMember(id) {
   return {
     title: m.full_name, back: true,
     body: html`<div class="card member-page">
-          <p style="margin:0 0 8px"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · <span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Turned off"}</span></p>
+          <p style="margin:0 0 8px"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.job || "Job not set"} · <span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Turned off"}</span></p>
           ${m.preferred_name ? html`<p class="small" style="margin:-6px 0 6px">Goes by <b>${m.preferred_name}</b></p>` : ""}${m.id !== S.me.id && m.active ? contactBtns(m, html`<a class="btn btn-sm btn-primary" href="#/inbox/new" data-dmto="${m.id}">${I.mail} Message</a>`) : ""}<p class="small muted">${m.email || ""}${m.phone ? " · " + m.phone : ""}${m.badge_number ? " · #" + m.badge_number : ""}<br>Joined ${fmtDay(m.created_at)}<br>Seniority date: <b>${m.seniority_date ? fmtDate0(m.seniority_date) : "not entered"}</b>${isAdmin() ? html`<br>Date of birth: <b id="mdob">…</b> <span class="muted">(admins only)</span>` : ""}${m.seniority_check === "matched" ? html` <span class="badge b-open">Matches ${m.seniority_list_name || "list"}</span>` : m.seniority_check === "differs" ? html` <span class="badge b-pending">${m.seniority_list_name || "List"} says ${fmtDate0(m.seniority_list_date)}</span>` : m.seniority_date ? html` <span class="badge b-closed">Not found on lists</span>` : ""}</p>
           ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Account</h2></div><form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
+          <label for="mjob">Job</label>${jobSelect("mjob", m.job)}
           <label for="r">Account type</label><select id="r">${["member", "board", "exec", "admin"].map(t => html`<option value="${t}" ${typeOf(m) === t ? "selected" : ""}>${TYPE_LABEL[t]}</option>`)}</select>
           <div id="tw"><label for="t">Title</label><select id="t"></select></div>
           <div class="hint" id="th"></div>
@@ -4229,7 +4246,7 @@ async function viewMember(id) {
         try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent"); } catch (e) { toast(e.message); }
       });
       $("#mdel", md)?.addEventListener("click", () => { close(); deleteMemberDialog(m); });
-      if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(); await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
+      if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(), job = $("#mjob", md).value; await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); if (job !== (m.job || "")) await api.admin.setJob(m.id, job); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
     }
   };
 }

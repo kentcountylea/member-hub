@@ -62,10 +62,10 @@ export const api = {
   async checkSeniority(code, name, date) { return check(await sb.rpc("check_seniority", { p_code: code, p_name: name, p_date: date })); },
   async mySeniority(date, save) { return check(await sb.rpc("my_seniority", { p_date: date, p_save: !!save })); },
   async employeeCheck(emp, name, email) { return check(await sb.rpc("employee_join_check2", { p_emp: emp, p_full: name, p_email: email || "" })); },
-  async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date }) {
+  async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job }) {
     const data = check(await sb.auth.signUp({
       email: email.trim(), password,
-      options: { data: { invite_code: (code || "").trim().toUpperCase(), employee_id: employee_id || null, full_name, preferred_name, phone, badge_number, seniority_date, birth_date },
+      options: { data: { invite_code: (code || "").trim().toUpperCase(), employee_id: employee_id || null, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job: job || null },
                  emailRedirectTo: location.origin + location.pathname }
     }));
     return { needsConfirm: !data.session };
@@ -112,7 +112,7 @@ export const api = {
   async birthdaysToday() { return check(await sb.rpc("birthdays_today")) || []; },
   async birthDateOf(id) { const { data } = await sb.from("member_private").select("birth_date").eq("user_id", id).maybeSingle(); return data?.birth_date || null; },
   async updateMe(fields) {
-    check(await sb.from("profiles").update({ full_name: fields.full_name, preferred_name: fields.preferred_name || null, phone: fields.phone }).eq("id", uid));
+    check(await sb.from("profiles").update({ full_name: fields.full_name, preferred_name: fields.preferred_name || null, phone: fields.phone, job: fields.job || null }).eq("id", uid));
   },
   async directoryNames() { return check(await sb.from("member_directory").select("*")); },
   avatar: {
@@ -264,6 +264,7 @@ export const api = {
   admin: {
     async members() { return check(await sb.from("profiles").select("*").order("full_name")); },
     async setPreferredName(id, name) { check(await sb.rpc("admin_set_preferred_name", { p_id: id, p_name: name || null })); },
+    async setJob(id, job) { check(await sb.rpc("admin_set_job", { p_id: id, p_job: job || null })); },
     async updateMember(id, role, active, title) { check(await sb.rpc("update_member", { p_id: id, p_role: role, p_active: active, p_title: title || null })); },
     async deleteMember(id) { check(await sb.rpc("delete_member", { p_id: id })); },
     async record(id) { return check(await sb.rpc("member_record", { p_id: id })); },
@@ -306,7 +307,8 @@ export const api = {
   roster: {
     async list() { return check(await sb.rpc("roster_list")); },
     async invite(id) { return check(await sb.rpc("roster_invite", { p_id: id })); },
-    async setContact(id, email, phone) { check(await sb.rpc("roster_set_contact", { p_id: id, p_email: email, p_phone: phone })); }
+    async setContact(id, email, phone) { check(await sb.rpc("roster_set_contact", { p_id: id, p_email: email, p_phone: phone })); },
+    async setJob(id, job) { check(await sb.rpc("roster_set_job", { p_id: id, p_job: job || null })); }
   },
   async markHandled(id) { check(await sb.from("threads").update({ awaiting_board: false }).eq("id", id)); },
   // Board → member messages. All writes go through server functions that check who may send and see.
