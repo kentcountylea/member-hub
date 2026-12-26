@@ -287,7 +287,7 @@ const ROUTES = [
   [/^#\/community$/, () => viewCommunity()], [/^#\/community\/(.+)$/, m => viewPost(m[1])],
   [/^#\/more$/, () => viewMore()], [/^#\/card$/, () => viewCard()], [/^#\/docs$/, () => viewDocs()], [/^#\/directory$/, () => viewDirectory()],
   [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/share$/, () => viewShare()], [/^#\/qr$/, () => viewQrFull()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
-  [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/referrals$/, () => viewReferrals()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
+  [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/setup$/, () => viewAdminSetup()], [/^#\/admin\/member\/([\w-]+)$/, m => viewMember(m[1])], [/^#\/admin\/person\/(\d+)$/, m => viewRosterPerson(m[1])], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/referrals$/, () => viewReferrals()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
   [/^#\/admin\/moderation$/, () => viewModeration()], [/^#\/admin\/audit$/, () => viewAudit()], [/^#\/admin\/push$/, () => viewPushSetup()],
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
   [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
@@ -737,8 +737,7 @@ async function viewHome() {
           ${tileBtn("#/boardchat", I.chat, "Board chat", S.counts.bchat || chatNew)}
           ${tileBtn("#/bvotes", I.vote, "Board votes", bvToVote.length)}
           ${tileBtn("#/discipline", I.lock, "Discipline")}
-          ${tileBtn("#/admin/invites", I.key, "Invites & Requests", reqWaiting.length)}
-          ${isAdmin() ? tileBtn("#/admin", I.gear, "Admin", pending.length) : ""}
+          ${tileBtn("#/admin", I.gear, "Admin", reqWaiting.length + (isAdmin() ? pending.length : 0))}
         </div>
       </section>` : ""}
       <a class="card tap row bg-cta" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
@@ -1906,7 +1905,7 @@ function viewMore() {
       </div>` : ""}
       ${realAdmin() && !DEMO ? html`<div class="card list">${item("#viewas", I.people, html`<b>View app as…</b><div class="small muted">${viewAs() ? "Previewing as " + roleLabel(viewAs()).toLowerCase() : "Preview what members and board members see"}</div>`)}</div>` : ""}
       ${S.secOfficer && !viewAs() ? html`<div class="card list">${item("#/security", I.lock, html`<b>Security monitor</b><div class="small muted">Only you can see this</div>`)}</div>` : ""}
-      ${isAdmin() ? html`<div class="card list">${item("#/admin", I.gear, html`<b>Admin panel</b>`, S.counts.mod ? html`<span class="pip badge b-rejected">${S.counts.mod}</span>` : "")}</div>` : ""}
+      ${isBoard() ? html`<div class="card list">${item("#/admin", I.gear, html`<b>Admin</b>`, isAdmin() && S.counts.mod ? html`<span class="pip badge b-rejected">${S.counts.mod}</span>` : "")}</div>` : ""}
       <div class="card list">
         ${item("#/notifications", I.bell, "Notifications")}
         ${item("#/profile", I.user, "Edit my profile & password")}
@@ -3763,30 +3762,78 @@ function secMember(u) {
 //  ADMIN
 // =====================================================================
 const adminOnly = title => ({ title, back: true, body: html`<div class="err">Administrators only.</div>` });
+// Admin: one plain page for every board member. Tools show by level: Setup, posts and the
+// not-joined list are for administrators only.
 async function viewAdmin() {
-  if (!isAdmin()) return adminOnly("Admin");
-  const [members, pending, invites, settings] = await Promise.all([api.admin.members(), api.posts.pending(), api.admin.invites(), api.ask.settings().catch(() => ({}))]);
-  const tile = (href, icon, label, sub) => html`<a class="item" href="${href}"><div class="icon-bubble">${icon}</div><div class="grow"><b>${label}</b><div class="small muted">${sub}</div></div>${I.chev}</a>`;
+  if (!isBoard()) return { title: "Admin", back: true, body: html`<div class="err">Board members only.</div>` };
+  const A = isAdmin();
+  const [members, reqs, pending, roster, dues] = await Promise.all([
+    api.admin.members().catch(() => []), api.inviteRequests.list().catch(() => []),
+    A ? api.posts.pending().catch(() => []) : [], A ? api.roster.list().catch(() => []) : [], A ? api.dues.status().catch(() => null) : null]);
+  const reqWait = reqs.filter(r => r.status === "pending").length;
+  const offDues = dues?.loaded ? members.filter(m => m.active && dues.accounts?.[m.id]?.status === "not_found").length : 0;
+  const s = (n, one, many) => n === 1 ? one : many.replace("#", n);
+  const todo = [
+    reqWait && ["#/admin/requests", s(reqWait, "1 person asked to join", "# people asked to join"), "Approve or decline each request"],
+    pending.length && ["#/admin/moderation", s(pending.length, "1 Message Board post to approve", "# Message Board posts to approve"), "Members see them after you approve"],
+    offDues && ["#/admin/members", s(offDues, "1 account isn't on the dues list", "# accounts aren't on the dues list"), "They can't vote until this is checked"],
+  ].filter(Boolean);
+  const people = [
+    ...members.map(m => ({ name: m.full_name, sub: [m.preferred_name ? "Goes by " + m.preferred_name : "", typeLabel(m), m.active ? "" : "Turned off", m.badge_number ? "#" + m.badge_number : ""].filter(Boolean).join(" · "),
+      href: "#/admin/member/" + m.id, find: [m.full_name, m.preferred_name, m.email, m.badge_number].join(" ") })),
+    ...roster.filter(r => !r.joined_id).map(r => ({ name: r.full_name, sub: "Hasn't joined the app yet" + (r.unit ? " · " + r.unit : ""), href: "#/admin/person/" + r.id, find: [r.full_name, r.email, r.unit].join(" ") })),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+  const big = (href, label, sub, n = 0) => html`<a class="big-btn" href="${href}"><b>${label}${n ? html` <span class="badge b-rejected">${n}</span>` : ""}</b><span>${sub}</span></a>`;
   return {
-    title: "Admin panel", back: true,
-    body: html`<div class="card list">
-        ${tile("#/admin/moderation", I.community, "Approve posts", pending.length ? `${pending.length} waiting for review` : "Nothing waiting")}
-        ${tile("#/admin/invites", I.key, "Invite a member", `${invites.filter(i => !i.used_by && !i.revoked).length} unused · ${invites.filter(i => i.used_by).length} used`)}
-        ${tile("#/admin/referrals", I.qr, "Who's bringing in members", "Sign-ups from each person's QR code")}
-        ${tile("#/admin/roster", I.people, "Not joined yet", "Union members who haven't joined the app")}
-        ${tile("#/admin/members", I.people, "Members & roles", `${members.filter(m => m.active).length} active members`)}
-        ${tile("#/votes/new", I.vote, "Create a vote", "Motions, bylaw changes, surveys")}
-        ${tile("#/directory", I.user, "Board directory", "Who's on the board and how to reach them")}
-        ${tile("#/admin/ask", I.doc, "Documents", "Upload files and load the contract, HR, policy, By-Laws & seniority")}
-        ${tile("#/admin/audit", I.shield, "Audit log", "Record of admin actions")}
-        ${tile("#/admin/push", I.bell, "Notifications setup", C.vapidPublicKey ? "Configured" : "Not set up yet")}
+    title: "Admin", back: true,
+    body: html`<div class="card needs-you"><h2>Needs you</h2>
+        ${todo.length ? html`<div class="list">${todo.map(([href, t, sub]) => html`<a class="item" href="${href}"><div class="grow"><b>${t}</b><div class="small muted">${sub}</div></div>${I.chev}</a>`)}</div>`
+          : html`<p class="muted" style="margin:0">Nothing needs you right now.</p>`}</div>
+      <div class="card"><h2 style="margin-top:0">Find a member</h2>
+        <input id="fm" type="search" placeholder="Type a name, badge or email" autocomplete="off" aria-label="Find a member">
+        <div id="fmr" class="list" style="margin-top:6px"></div>
+        <p class="small muted" id="fmh" style="margin:8px 0 0">${A ? "Finds everyone in the union, including members who haven't joined the app." : "Finds everyone who has joined the app."} Tap a name to see their page.</p></div>
+      <div class="big-btns">
+        ${big("#/admin/members", "Members", "Everyone, and their account")}
+        ${big("#/admin/invites", "Invites", "Invite someone or answer requests", reqWait)}
+        ${big("#/votes", "Votes", A ? "Start and manage union votes" : "Union votes and elections")}
+        ${A ? big("#/admin/moderation", "Posts", "Approve Message Board posts", pending.length) : ""}
       </div>
-      <div class="card"><label class="row" style="gap:12px;align-items:flex-start;margin:0"><input type="checkbox" id="vel" ${settings.vote_email_link === true ? "checked" : ""} style="width:auto;margin-top:4px">
+      ${A ? html`<a class="card tap row" href="#/admin/setup" style="gap:12px"><div class="grow"><b>Setup</b><div class="small muted">Documents, email, dues loading, notifications and the audit log. Administrators only.</div></div>${I.chev}</a>` : ""}
+      <p class="small muted">Announcements are posted from the Home tab. Member messages to the board are in the Ask Board tab.</p>`,
+    mount(root) {
+      const box = $("#fmr", root);
+      $("#fm", root).oninput = e => {
+        const q = e.target.value.trim().toLowerCase();
+        const hits = q ? people.filter(p => p.find.toLowerCase().includes(q)) : [];
+        box.innerHTML = rend(q ? (hits.length ? html`${hits.slice(0, 25).map(p => html`<a class="item" href="${p.href}"><div class="grow"><b>${p.name}</b><div class="small muted">${p.sub}</div></div>${I.chev}</a>`)}${hits.length > 25 ? html`<p class="small muted">${hits.length - 25} more. Type more of the name.</p>` : ""}`
+          : html`<p class="muted" style="margin:6px 0 0">No one matches "${e.target.value.trim()}".</p>`) : "");
+        $("#fmh", root).hidden = !!q;
+      };
+    }
+  };
+}
+
+// Setup: the tools an administrator uses rarely. Kept off the main Admin page.
+async function viewAdminSetup() {
+  if (!isAdmin()) return adminOnly("Setup");
+  const settings = await api.ask.settings().catch(() => ({}));
+  const row = (href, label, sub) => html`<a class="item" href="${href}"><div class="grow"><b>${label}</b><div class="small muted">${sub}</div></div>${I.chev}</a>`;
+  return {
+    title: "Setup", back: true,
+    body: html`<div class="card list">
+        ${row("#/admin/ask", "Documents", "Upload files and load the contract, HR, policy, By-Laws & seniority")}
+        ${row("#/directory", "Board directory", "Who's on the board and how to reach them")}
+        ${row("#/admin/referrals", "Who's bringing in members", "Sign-ups from each person's QR code")}
+        ${row("#/admin/alerts", "Not getting alerts", "Members without the app or notifications")}
+        ${row("#/admin/push", "Notifications setup", C.vapidPublicKey ? "Set up" : "Not set up yet")}
+        ${row("#/admin/audit", "Audit log", "Record of admin actions")}
+      </div>
+      <div class="card"><h2 style="margin-top:0">Email</h2><label class="row" style="gap:12px;align-items:flex-start;margin:0"><input type="checkbox" id="vel" ${settings.vote_email_link === true ? "checked" : ""} style="width:auto;margin-top:4px">
         <div class="grow"><b>Require an emailed link to vote</b><div class="small muted">For member votes and board votes. When someone presses a vote button, they get a one-time link by email and vote after opening it (the link works 24 hours). Turn on only after email setup (guide Step 8) is done. Turn off for everyone at once if email has an outage during a vote.</div></div></label>
-        <button class="btn btn-sm btn-ghost" id="mailTest" style="margin-top:10px">✉️ Send me a test email</button>
+        <button class="btn btn-sm btn-ghost" id="mailTest" style="margin-top:10px">Send me a test email</button>
         <div class="hint">Vote announcements and vote confirmations come from the union Gmail. Send a test before each vote.</div></div>
-      ${isAdmin() ? html`<div class="card" id="diCard"><h2>Automatic dues loading</h2><div class="small muted">Loading…</div></div>` : ""}
-      <p class="small muted">Announcements are posted from the Home tab. Board-member messages are in the Ask Board tab.</p>`,
+      <div class="card" id="diCard"><h2>Automatic dues loading</h2><div class="small muted">Loading…</div></div>`,
     mount(root) {
       mountDuesImportCard($("#diCard", root));
       $("#mailTest", root).onclick = e => busy(e.currentTarget, () => api.email.test())
@@ -3796,6 +3843,29 @@ async function viewAdmin() {
         if (!await confirmBox(on ? "Require emailed voting links?" : "Turn off emailed voting links?", on ? "Members and board members will need to open a link sent to their email before they can vote. Send yourself a test email first." : "Everyone will be able to vote right after signing in, without an emailed link.", on ? "Turn on" : "Turn off", !on)) { e.target.checked = !on; return; }
         try { await api.ask.setSetting("vote_email_link", on); toast(on ? "Emailed voting links are on" : "Emailed voting links are off"); } catch (err) { e.target.checked = !on; toast(err.message); }
       };
+    }
+  };
+}
+
+// Members and Not joined yet are two tabs of one Members screen. Only administrators see Not joined yet.
+const membersTabs = on => isAdmin() ? html`<div class="seg" role="tablist">${[["app", "In the app", "#/admin/members"], ["not", "Not joined yet", "#/admin/roster"]].map(([k, l, h]) => html`<a role="tab" href="${h}" class="seg-link ${on === k ? "on" : ""}" ${on === k ? raw('aria-selected="true"') : ""}>${l}</a>`)}</div>` : "";
+
+// Someone on the union's list who hasn't joined the app: their details and an Invite button.
+async function viewRosterPerson(id) {
+  if (!isAdmin()) return adminOnly("Member");
+  const r = (await api.roster.list()).find(x => String(x.id) === String(id));
+  if (!r) return { title: "Member", back: true, body: html`<div class="empty">This person isn't on the union's list anymore.</div>` };
+  if (r.joined_id) { location.replace("#/admin/member/" + r.joined_id); return { title: "", body: "" }; }
+  return {
+    title: r.full_name, back: true,
+    body: html`<div class="card member-page">
+        <p style="margin:0 0 8px"><span class="badge b-pending">Hasn't joined the app yet</span>${r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}</p>
+        ${r.email || r.phone ? contactBtns(r) : ""}
+        <p class="small muted">${[r.email || "No email on file", r.phone, r.unit].filter(Boolean).join(" · ")}<br>${r.invited_at ? "Invited " + ago(r.invited_at) + "." : "Not invited yet."}</p>
+        <button class="btn btn-primary" id="pinv">${r.invited_at ? "Send the invite again" : "Invite them"}</button>
+        <div class="hint">Sends their personal invite by email or text. It works once, for them only.</div></div>`,
+    mount(root) {
+      $("#pinv", root).onclick = async e => { const code = await busy(e.currentTarget, () => api.roster.invite(r.id)); sendRosterInvite(r, code); e.currentTarget.textContent = "Send the invite again"; };
     }
   };
 }
@@ -4000,24 +4070,25 @@ function sendRosterInvite(r, code) {
   });
 }
 async function viewRoster() {
-  if (!isAdmin()) return { title: "Not joined yet", back: true, body: html`<div class="err">Administrators only.</div>` };
+  if (!isAdmin()) return adminOnly("Members");
   const all = await api.roster.list();
   const joined = all.filter(r => r.joined_id).length;
   const q = rosterQuery.trim().toLowerCase();
   const offDues = all.filter(r => r.dues_status === "not_on_list" && r.review !== "keep").length;
+  if (rosterFilter !== "dues" || !offDues) rosterFilter = "not";
   const REVIEW = { keep: ["b-open", "Kept: member"], quit: ["b-closed", "Quit"], retired: ["b-closed", "Retired"], unknown: ["b-pending", "Status unknown"] };
   const list = all.filter(r => (rosterFilter === "all" || (rosterFilter === "dues" ? r.dues_status === "not_on_list" && r.review !== "keep" : rosterFilter === "not" ? !r.joined_id : r.joined_id))
     && (!q || [r.full_name, r.email, r.unit].join(" ").toLowerCase().includes(q)));
   const pct = all.length ? Math.round(joined / all.length * 100) : 0;
   return {
-    title: "Not joined yet", back: true,
-    body: html`<div class="card"><div class="row" style="justify-content:space-between"><b>${joined} of ${all.length} members have joined</b><span class="muted">${pct}%</span></div>
+    title: "Members", back: true,
+    body: html`${membersTabs("not")}<div class="card"><div class="row" style="justify-content:space-between"><b>${joined} of ${all.length} members have joined</b><span class="muted">${pct}%</span></div>
         <div class="meter" style="margin-top:8px"><span style="width:${pct}%"></span></div>
         <p class="small muted" style="margin:8px 0 0">From the union's member list. Only administrators can see this page. Tap <b>Invite</b> to send someone their personal invite by email or text.</p></div>
       <input id="rq" type="search" placeholder="Search name, email or Dispatch" value="${rosterQuery}">
-      <div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ["joined", `Joined (${joined})`], ["all", "All"], ...(offDues ? [["dues", `Not on dues list (${offDues})`]] : [])].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>
+      ${offDues ? html`<div class="seg" style="margin-top:10px">${[["not", `Not joined (${all.length - joined})`], ["dues", `Not on dues list (${offDues})`]].map(([k, l]) => html`<button data-rf="${k}" class="${rosterFilter === k ? "on" : ""}">${l}</button>`)}</div>` : ""}
       ${list.length ? html`<div class="card list">${list.map(r => html`<div class="item">
-          <div class="grow"><b>${r.full_name}</b>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
+          <div class="grow"><a href="${r.joined_id ? "#/admin/member/" + r.joined_id : "#/admin/person/" + r.id}" style="color:inherit;text-decoration:none"><b>${r.full_name}</b></a>${r.unit ? html` <span class="badge">${r.unit}</span>` : ""}${REVIEW[r.review] && (r.dues_status === "not_on_list" || r.review === "quit" || r.review === "retired") ? html` <span class="badge ${REVIEW[r.review][0]}">${REVIEW[r.review][1]}</span>` : r.dues_status === "not_on_list" ? html` <span class="badge b-rejected">Not on dues list</span>` : r.dues_status === "zero" ? html` <span class="badge b-pending">$0 dues</span>` : ""}
             <div class="small muted">${r.email || "No email"}${r.joined_id ? html` · <span class="ok-text">✓ Joined ${fmtDay(r.joined_at)}</span>` : r.invited_at ? ` · Invited ${ago(r.invited_at)}` : ""}</div></div>
           ${r.joined_id ? "" : html`<button class="btn btn-sm ${r.invited_at ? "btn-ghost" : "btn-primary"}" data-rinv="${r.id}">${r.invited_at ? "Resend" : "Invite"}</button>`}</div>`)}</div>`
         : html`<div class="empty">${rosterFilter === "not" && !q ? "Everyone on the list has joined. 🎉" : "No one matches."}</div>`}`,
@@ -4068,23 +4139,35 @@ async function viewAdminMembers() {
   const pending = invites.filter(i => !i.used_by && !i.revoked && (!i.expires_at || new Date(i.expires_at) > new Date()) && i.full_name
     && (!q || [i.full_name, i.badge_number, i.email].join(" ").toLowerCase().includes(q)));
   return {
-    title: isAdmin() ? "Members & roles" : "Members", back: true,
-    body: html`${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), check <b>Verified member</b>.</div></div>` : ""}
+    title: "Members", back: true,
+    body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), check <b>Verified member</b> on their page.</div></div>` : ""}
       <input id="q" type="search" placeholder="Search name, email, badge…" value="${memberQuery}">
-      <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">${I.key} Invite a member</a><a class="btn btn-ghost" href="#/admin/requests">Invite requests</a>${isAdmin() ? html`<a class="btn btn-ghost" href="#/admin/alerts">🔕 Not getting alerts</a><a class="btn btn-ghost" href="#/admin/roster">📋 Not joined yet</a>` : ""}</div>
+      <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">Invite someone</a></div>
       <p class="small muted" style="margin:10px 2px"><b>Member</b>: reads, votes and posts. <b>Board</b>: trustees; board tools, IA cases and Board chat. <b>Executive board</b>: President, Vice President, Secretary and Treasurer; also sees executive-only IA cases and messages. <b>Admin</b>: everything, including votes, invites and approvals. An admin who holds a board seat also gets that seat's access.</p>
-      <div class="card list">${list.map(m => html`<button class="item" data-id="${m.id}"><div class="grow"><b>${m.full_name}</b>${m.preferred_name ? html` <span class="muted">(${m.preferred_name})</span>` : ""}
-        <div class="small muted"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.email || ""}${m.badge_number ? " · #" + m.badge_number : ""}</div>${m.seniority_check === "differs" ? html`<span class="badge b-pending">Seniority date differs from list</span>` : ""}${m.active && duesOf(m)?.status === "not_found" ? html` <span class="badge b-rejected">Not on dues list</span>` : ""}</div><div class="badge-stack"><span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Disabled"}</span><span class="badge ${m.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(m.role)}</span></div></button>`)}
+      <div class="card list">${list.map(m => html`<a class="item" href="#/admin/member/${m.id}"><div class="grow"><b>${m.full_name}</b>${m.preferred_name ? html` <span class="muted">(${m.preferred_name})</span>` : ""}
+        <div class="small muted"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.email || ""}${m.badge_number ? " · #" + m.badge_number : ""}</div>${m.seniority_check === "differs" ? html`<span class="badge b-pending">Seniority date differs from list</span>` : ""}${m.active && duesOf(m)?.status === "not_found" ? html` <span class="badge b-rejected">Not on dues list</span>` : ""}</div><div class="badge-stack"><span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Disabled"}</span><span class="badge ${m.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(m.role)}</span></div></a>`)}
         ${pending.map(i => html`<a class="item" href="#/admin/invites"><div class="grow"><b>${i.full_name}</b><div class="small muted">Invited ${fmtDay(i.created_at)}, hasn't joined yet${i.badge_number ? " · #" + i.badge_number : ""}</div></div><div class="badge-stack"><span class="badge b-pending">Pending</span><span class="badge ${i.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(i.role)}</span></div></a>`)}</div>
       <p class="small muted center">${members.filter(m => m.active).length} active · ${pending.length} pending · ${members.filter(m => !m.active).length} disabled</p>`,
     mount(root) {
       const q = $("#q", root); q.oninput = () => { memberQuery = q.value; clearTimeout(q._t); q._t = setTimeout(() => render().then(() => { const n = $("#q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }), 350); };
-      $$("[data-id]", root).forEach(b => b.onclick = () => {
-        const m = members.find(x => x.id === b.dataset.id);
-        setTimeout(() => { const dov = document.querySelector("#dov"); if (dov) dov.onchange = async () => { try { await api.dues.setOverride(m.id, dov.checked); toast(dov.checked ? "Marked as a verified member" : "Verification removed"); } catch (err) { dov.checked = !dov.checked; toast(err.message); } }; }, 0);
-        if (isAdmin()) api.birthDateOf(m.id).then(d => { const el = $("#mdob"); if (el) el.textContent = d ? fmtDate0(d) : "not entered"; }).catch(() => {});
-        modal(html`<h2>${m.full_name}</h2>${m.preferred_name ? html`<p class="small" style="margin:-6px 0 6px">Goes by <b>${m.preferred_name}</b></p>` : ""}${m.id !== S.me.id && m.active ? contactBtns(m, html`<a class="btn btn-sm btn-primary" href="#/inbox/new" data-dmto="${m.id}">${I.mail} Message</a>`) : ""}<p class="small muted">${m.email || ""}${m.phone ? " · " + m.phone : ""}${m.badge_number ? " · #" + m.badge_number : ""}<br>Joined ${fmtDay(m.created_at)}<br>Seniority date: <b>${m.seniority_date ? fmtDate0(m.seniority_date) : "not entered"}</b>${isAdmin() ? html`<br>Date of birth: <b id="mdob">…</b> <span class="muted">(admins only)</span>` : ""}${m.seniority_check === "matched" ? html` <span class="badge b-open">Matches ${m.seniority_list_name || "list"}</span>` : m.seniority_check === "differs" ? html` <span class="badge b-pending">${m.seniority_list_name || "List"} says ${fmtDate0(m.seniority_list_date)}</span>` : m.seniority_date ? html` <span class="badge b-closed">Not found on lists</span>` : ""}</p>
-          ${isAdmin() ? html`<form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
+    }
+  };
+}
+
+// One page with everything about a member: contact details, account and account fixes.
+async function viewMember(id) {
+  if (!isBoard()) return { title: "Member", back: true, body: html`<div class="err">Board members only.</div>` };
+  const [members, dues] = await Promise.all([api.admin.members(), isAdmin() ? api.dues.status().catch(() => null) : null]);
+  const m = members.find(x => x.id === id);
+  if (!m) return { title: "Member", back: true, body: html`<div class="empty">This member wasn't found. They may have been deleted.</div>` };
+  const DUES = { paying: "On dues list", zero: "On dues list ($0)", board: "Board / admin (exempt)", verified: "Verified by an admin", not_found: "Not on the dues list" };
+  const duesOf = x => dues?.loaded ? dues.accounts?.[x.id] : null;
+  return {
+    title: m.full_name, back: true,
+    body: html`<div class="card member-page">
+          <p style="margin:0 0 8px"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · <span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Turned off"}</span></p>
+          ${m.preferred_name ? html`<p class="small" style="margin:-6px 0 6px">Goes by <b>${m.preferred_name}</b></p>` : ""}${m.id !== S.me.id && m.active ? contactBtns(m, html`<a class="btn btn-sm btn-primary" href="#/inbox/new" data-dmto="${m.id}">${I.mail} Message</a>`) : ""}<p class="small muted">${m.email || ""}${m.phone ? " · " + m.phone : ""}${m.badge_number ? " · #" + m.badge_number : ""}<br>Joined ${fmtDay(m.created_at)}<br>Seniority date: <b>${m.seniority_date ? fmtDate0(m.seniority_date) : "not entered"}</b>${isAdmin() ? html`<br>Date of birth: <b id="mdob">…</b> <span class="muted">(admins only)</span>` : ""}${m.seniority_check === "matched" ? html` <span class="badge b-open">Matches ${m.seniority_list_name || "list"}</span>` : m.seniority_check === "differs" ? html` <span class="badge b-pending">${m.seniority_list_name || "List"} says ${fmtDate0(m.seniority_list_date)}</span>` : m.seniority_date ? html` <span class="badge b-closed">Not found on lists</span>` : ""}</p>
+          ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Account</h2></div><form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
           <label for="r">Account type</label><select id="r">${["member", "board", "exec", "admin"].map(t => html`<option value="${t}" ${typeOf(m) === t ? "selected" : ""}>${TYPE_LABEL[t]}</option>`)}</select>
           <div id="tw"><label for="t">Title</label><select id="t"></select></div>
           <div class="hint" id="th"></div>
@@ -4093,70 +4176,36 @@ async function viewAdminMembers() {
             ${["not_found", "verified"].includes(duesOf(m).status) ? html`<label class="check"><input type="checkbox" id="dov" ${duesOf(m).override ? "checked" : ""}> Verified member in good standing</label>
             <div class="hint">Use when they're a member but don't show on the County dues list, for example a different spelling. Lets them vote and be nominated. Saved right away and recorded in the audit log.</div>` : ""}` : ""}
           <div class="hint">Unchecking this blocks access right away and signs them out of every device, for example if someone leaves the unit. Their past votes still count. You can turn them back on later.</div>
-          <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Save</button></div></form>` : ""}
-          ${m.id !== S.me.id && (isAdmin() || m.role === "member") ? html`<div class="section-title" style="margin-top:18px"><h2>Account actions</h2></div>
+          <div class="btn-row" style="margin-top:12px"><button class="btn btn-primary">Save changes</button></div></form>` : ""}
+          ${m.id !== S.me.id && (isAdmin() || m.role === "member") ? html`<div class="section-title" style="margin-top:18px"><h2>Account fixes</h2></div>
             <div class="card list" style="margin:0">
-              ${m.email ? html`<button type="button" class="item" id="mrs"><div class="icon-bubble">${I.key}</div><div class="grow"><b>Send password reset email</b><div class="small muted">They get a link to set a new password</div></div></button>` : ""}
-              <button type="button" class="item" id="mso"><div class="icon-bubble">${I.out}</div><div class="grow"><b>Sign out everywhere</b><div class="small muted">Ends their sessions on every device</div></div></button>
-              <button type="button" class="item" id="mdel"><div class="icon-bubble">⚠️</div><div class="grow"><b style="color:var(--danger,#b42318)">Delete member</b><div class="small muted">Permanently remove this account</div></div></button>
-            </div>` : m.id !== S.me.id ? html`<p class="hint" style="margin-top:12px">Only an administrator can change board members and administrators.</p>` : ""}
-          ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Record</h2><span class="small muted">Admins only</span></div><div id="mrec"><div class="small muted">Loading…</div></div>` : ""}
-          ${isAdmin() ? "" : html`<button class="btn btn-ghost btn-block" style="margin-top:12px" data-close>Close</button>`}`,
-          (md, close) => {
-          const fillTitles = () => {
-            const r = $("#r", md); if (!r) return; const t = r.value, list = typeTitles(t), sel = $("#t", md), keep = sel.value || m.title || "";
-            $("#tw", md).hidden = t === "member";
-            sel.innerHTML = rend(html`${t === "exec" ? html`<option value="">Pick a title</option>` : html`<option value="">${t === "admin" ? "No board seat" : "No title yet"}</option>`}${list.map(x => html`<option ${x === keep ? "selected" : ""}>${x}</option>`)}`);
-            $("#th", md).textContent = { member: "Members have no board title.", board: "Trustees on the board.", exec: "Executive board titles. Required.", admin: "Optional. An admin with a board seat also gets that seat's access; President, Vice President, Secretary or Treasurer gives executive access." }[t];
-          };
-          $("#r", md)?.addEventListener("change", () => { $("#t", md).value = ""; fillTitles(); }); fillTitles();
-          if (isAdmin()) memberRecord(m, $("#mrec", md), close);
-          $("#mso", md)?.addEventListener("click", async () => {
-            if (!await confirmBox(`Sign ${m.full_name} out everywhere?`, "Every device they're signed in on will be signed out. They can sign in again with their password. A device that was already open can keep working for up to an hour; uncheck Active member to block them completely.", "Sign out everywhere", true)) return;
-            const n = await api.admin.signOutMember(m.id); close(); toast(`Signed out of ${n} session${n === 1 ? "" : "s"}`);
-          });
-          $("#mrs", md)?.addEventListener("click", async () => {
-            if (!await confirmBox(`Send ${m.full_name} a password reset email?`, `A link to set a new password goes to ${m.email}. It works for 24 hours. Their current password keeps working until they change it.`, "Send email")) return;
-            try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent"); } catch (e) { toast(e.message); }
-          });
-          $("#mdel", md)?.addEventListener("click", () => { close(); deleteMemberDialog(m); });
-          if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(); await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
-          });
+              ${m.email ? html`<button type="button" class="item" id="mrs"><div class="grow"><b>Send password reset email</b><div class="small muted">They get a link to set a new password</div></div></button>` : ""}
+              <button type="button" class="item" id="mso"><div class="grow"><b>Sign out everywhere</b><div class="small muted">Ends their sessions on every device</div></div></button>
+              <button type="button" class="item" id="mdel"><div class="grow"><b style="color:var(--danger,#b42318)">Delete member</b><div class="small muted">Permanently remove this account</div></div></button>
+            </div>` : m.id !== S.me.id ? html`<p class="hint" style="margin-top:12px">Only an administrator can change board members and administrators.</p>` : ""}</div>`,
+    mount(md) {
+      const close = () => {};
+      setTimeout(() => { const dov = document.querySelector("#dov"); if (dov) dov.onchange = async () => { try { await api.dues.setOverride(m.id, dov.checked); toast(dov.checked ? "Marked as a verified member" : "Verification removed"); } catch (err) { dov.checked = !dov.checked; toast(err.message); } }; }, 0);
+      if (isAdmin()) api.birthDateOf(m.id).then(d => { const el = $("#mdob"); if (el) el.textContent = d ? fmtDate0(d) : "not entered"; }).catch(() => {});
+      const fillTitles = () => {
+        const r = $("#r", md); if (!r) return; const t = r.value, list = typeTitles(t), sel = $("#t", md), keep = sel.value || m.title || "";
+        $("#tw", md).hidden = t === "member";
+        sel.innerHTML = rend(html`${t === "exec" ? html`<option value="">Pick a title</option>` : html`<option value="">${t === "admin" ? "No board seat" : "No title yet"}</option>`}${list.map(x => html`<option ${x === keep ? "selected" : ""}>${x}</option>`)}`);
+        $("#th", md).textContent = { member: "Members have no board title.", board: "Trustees on the board.", exec: "Executive board titles. Required.", admin: "Optional. An admin with a board seat also gets that seat's access; President, Vice President, Secretary or Treasurer gives executive access." }[t];
+      };
+      $("#r", md)?.addEventListener("change", () => { $("#t", md).value = ""; fillTitles(); }); fillTitles();
+      $("#mso", md)?.addEventListener("click", async () => {
+        if (!await confirmBox(`Sign ${m.full_name} out everywhere?`, "Every device they're signed in on will be signed out. They can sign in again with their password. A device that was already open can keep working for up to an hour; uncheck Active member to block them completely.", "Sign out everywhere", true)) return;
+        const n = await api.admin.signOutMember(m.id); close(); toast(`Signed out of ${n} session${n === 1 ? "" : "s"}`);
       });
+      $("#mrs", md)?.addEventListener("click", async () => {
+        if (!await confirmBox(`Send ${m.full_name} a password reset email?`, `A link to set a new password goes to ${m.email}. It works for 24 hours. Their current password keeps working until they change it.`, "Send email")) return;
+        try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent"); } catch (e) { toast(e.message); }
+      });
+      $("#mdel", md)?.addEventListener("click", () => { close(); deleteMemberDialog(m); });
+      if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(); await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
     }
   };
-}
-
-// Admin-only record on a member's popup: vote participation and IA history.
-async function memberRecord(m, box, close) {
-  let r;
-  try { r = await api.admin.record(m.id); } catch (e) { box.innerHTML = html`<div class="err">${e.message}</div>`.toString(); return; }
-  const done = r.votes.filter(v => !v.open), voted = done.filter(v => v.voted).length;
-  const pct = done.length ? Math.round(100 * voted / done.length) : 0;
-  const caseLine = c => html`${c.case_date ? fmtDate0(c.case_date) : "No date"}${c.ia_number ? " · " + c.ia_number : ""}${c.nature ? " · " + c.nature : ""}`;
-  box.innerHTML = html`
-    <div class="card" style="margin:0 0 10px">
-      <h3 style="margin:0 0 4px">Votes</h3>
-      ${done.length ? html`<p style="margin:0"><b>Voted in ${voted} of ${done.length}</b> vote${done.length === 1 ? "" : "s"} held since they joined (${pct}%).</p>`
-        : html`<p class="small muted" style="margin:0">No votes have closed since they joined${r.joined ? " on " + fmtDay(r.joined) : ""}.</p>`}
-      ${r.votes.length ? html`<details style="margin-top:6px"><summary class="small">Show each vote</summary><div class="small" style="margin-top:6px">${r.votes.map(v => html`<div style="padding:3px 0">${v.voted ? "✓ Voted" : v.open ? "… Open, hasn't voted yet" : "✗ Didn't vote"} · ${v.title} <span class="muted">(${v.open ? "closes" : "closed"} ${fmtDay(v.closes_at)})</span></div>`)}</div></details>` : ""}
-      <p class="hint" style="margin:6px 0 0">Shows only whether they voted. How anyone voted is never stored with their name.</p>
-    </div>
-    <div class="card" style="margin:0">
-      <h3 style="margin:0 0 4px">IA cases (discipline)</h3>
-      ${r.cases.length ? html`<p style="margin:0 0 6px"><b>${r.cases.length} IA case${r.cases.length === 1 ? "" : "s"}</b> on record · ${r.cases.filter(c => c.status === "open").length} open</p>
-        <div class="list">${r.cases.map(c => html`<div class="item"><a class="grow" href="#/discipline/${c.id}" data-go><b>${caseLine(c)}</b><div class="small muted">${c.punishment ? "Outcome: " + c.punishment : c.status === "open" ? "Open" : "No outcome recorded"}</div></a><button type="button" class="btn btn-sm btn-ghost" data-unlink="${c.id}">Unlink</button></div>`)}</div>`
-        : html`<p class="small muted" style="margin:0 0 6px">No IA cases linked to this member.</p>`}
-      ${r.suggestions.length ? html`<div class="callout-soft" style="margin-top:8px"><b class="small">Possible matches by name</b><p class="small muted" style="margin:2px 0 6px">From cases entered by name. Confirm the ones that are this member.</p>
-        ${r.suggestions.map(c => html`<div class="item" style="padding:6px 0"><div class="grow small"><b>${c.member_name}</b> · ${caseLine(c)}</div><button type="button" class="btn btn-sm btn-primary" data-link="${c.id}">Confirm</button></div>`)}</div>` : ""}
-      ${r.unlinked.length ? html`<label for="lk" style="margin-top:10px">Link another case by hand</label>
-        <div class="btn-row" style="margin:0"><select id="lk" style="flex:1"><option value="">Choose a case…</option>${r.unlinked.map(c => html`<option value="${c.id}">${c.member_name} · ${c.case_date ? fmtDate0(c.case_date) : "No date"}${c.ia_number ? " · " + c.ia_number : ""}</option>`)}</select><button type="button" class="btn btn-sm btn-ghost" id="lkgo">Link</button></div>` : ""}
-    </div>`.toString();
-  const again = () => memberRecord(m, box, close);
-  $$("[data-go]", box).forEach(a => a.addEventListener("click", () => close()));
-  $$("[data-link]", box).forEach(b => b.onclick = async () => { await busy(b, () => api.admin.linkCase(b.dataset.link, m.id)); toast("Case linked"); again(); });
-  $$("[data-unlink]", box).forEach(b => b.onclick = async () => { if (!await confirmBox("Unlink this case?", `It stays in Discipline but is no longer counted for ${m.full_name}.`, "Unlink")) return; await busy(b, () => api.admin.linkCase(b.dataset.unlink, null)); toast("Case unlinked"); again(); });
-  $("#lkgo", box)?.addEventListener("click", async e => { const v = $("#lk", box).value; if (!v) return toast("Choose a case first"); await busy(e.currentTarget, () => api.admin.linkCase(v, m.id)); toast("Case linked"); again(); });
 }
 
 function deleteMemberDialog(m) {
@@ -4168,7 +4217,7 @@ function deleteMemberDialog(m) {
     (md, close) => {
       const go = $("#dgo", md);
       $("#dc", md).oninput = e => go.disabled = e.target.value.trim().toUpperCase() !== "DELETE";
-      go.onclick = async () => { await busy(go, () => api.admin.deleteMember(m.id)); close(); S.names.delete(m.id); toast(`${m.full_name} was deleted`); render(); };
+      go.onclick = async () => { await busy(go, () => api.admin.deleteMember(m.id)); close(); S.names.delete(m.id); toast(`${m.full_name} was deleted`); if (location.hash.startsWith("#/admin/member/")) location.hash = "#/admin/members"; else render(); };
     });
 }
 
