@@ -94,6 +94,18 @@ export const api = {
     async share(id, on) { check(await sb.rpc("board_vote_share", { p_id: id, p_share: on })); },
     async decisions() { return check(await sb.rpc("board_decisions")) || []; },
   },
+  // Vote emails come from the union Gmail through the notify function.
+  email: {
+    async test() {
+      const { data, error } = await sb.functions.invoke("notify", { body: { type: "email_test" } });
+      if (error) {
+        let msg = "The test email couldn't be sent.";
+        try { const b = await error.context?.json?.(); if (b?.error) msg = b.error; } catch {}
+        throw new Error(msg);
+      }
+      return data;
+    }
+  },
   async alertStatus() { return check(await sb.rpc("alert_status")) || []; },
   async birthdaysToday() { return check(await sb.rpc("birthdays_today")) || []; },
   async birthDateOf(id) { const { data } = await sb.from("member_private").select("birth_date").eq("user_id", id).maybeSingle(); return data?.birth_date || null; },
@@ -462,7 +474,7 @@ export const api = {
       check(await sb.from("push_subscriptions").upsert({ user_id: uid, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }, { onConflict: "endpoint" }));
     },
     async removeSubscription(endpoint) { await sb.from("push_subscriptions").delete().eq("endpoint", endpoint); },
-    // Ask the server to send a push. The server writes the message text itself.
+    // Ask the server to send a push (and, for votes, an email). The server writes the message text itself.
     async notify(type, id) {
       if (!C.vapidPublicKey) return;
       try { await sb.functions.invoke("notify", { body: { type, id } }); } catch (e) { console.warn("notify failed", e); }

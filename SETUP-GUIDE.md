@@ -128,8 +128,17 @@ Supabase's built-in email sends only 2 emails an hour, which isn't enough for "F
      ```
    - **Save**
 5. **Authentication → Sign In / Providers → Email** → **Email OTP Expiration** → `1800` (30 minutes) → **Save**.
-6. Test it: in the app, open a TEST vote, tap **Email me my voting link**, and check that the email arrives and opens the ballot.
-7. Turn it on for everyone: **More → Admin panel → Require an emailed link to vote**. If email ever has problems during a vote, uncheck the same box and members can vote right after signing in.
+6. **Vote emails.** These are sent when a vote opens, plus a confirmation after each vote. In Supabase: **Edge Functions → Secrets** → add:
+   - `GMAIL_USER` = your union Gmail
+   - `GMAIL_APP_PASSWORD` = the same App Password as step 2, with no spaces
+   - `APP_URL` = the app's web address, e.g. `https://kentcountylea.github.io/member-hub/`
+   - Optional: `MAIL_FROM_NAME` = `KCSO FOPLC Member Hub`
+
+   Then in the app: **More → Admin panel → Send me a test email**. Without these secrets, phone notifications still work, but no vote emails are sent.
+7. Test the voting link: in the app, open a TEST vote, tap **Email me my voting link**, and check that the email arrives and opens the ballot.
+8. Turn it on for everyone: **More → Admin panel → Require an emailed link to vote**. It applies to member votes and board votes. If email ever has problems during a vote, uncheck the same box and everyone can vote right after signing in.
+
+**What vote emails do:** when a vote opens (member votes when **Notify all members** is checked, and every board vote), everyone who can vote gets an email with an **Open the vote** button. After someone votes, they get a confirmation at the email on their account. A member vote's confirmation has their receipt code but never their choice, because ballots are secret. A board vote's confirmation says how they voted, since board votes are recorded. Each email goes out only once, in Bcc batches of 50 so no one sees other addresses. Gmail allows about 500 emails a day.
 
 ## Step 9 (recommended): Keep the free database awake · ~3 min
 

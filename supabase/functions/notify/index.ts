@@ -6,10 +6,15 @@
 // Secrets needed (Supabase → Edge Functions → Secrets):
 //   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY   (from the app: More → Admin → Notifications setup)
 //   VAPID_SUBJECT (optional)              e.g. mailto:board@yourunion.org
+//   GMAIL_USER, GMAIL_APP_PASSWORD        the union Gmail and its App Password, for vote emails
+//   APP_URL                               the app's web address, for links in emails
+//   MAIL_FROM_NAME (optional)             sender name, e.g. KCSO FOPLC Member Hub
+// Without GMAIL_USER and GMAIL_APP_PASSWORD, push notifications still work and no email is sent.
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
+import nodemailer from "npm:nodemailer@6.9.16";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -27,6 +32,56 @@ webpush.setVapidDetails(
   Deno.env.get("VAPID_PUBLIC_KEY")!,
   Deno.env.get("VAPID_PRIVATE_KEY")!,
 );
+
+// ---- Email (union Gmail) ----
+const MAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
+const MAIL_PASS = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
+const MAIL_NAME = Deno.env.get("MAIL_FROM_NAME") || "KCSO FOPLC Member Hub";
+const APP_URL = (Deno.env.get("APP_URL") || "").replace(/\/?$/, "/");
+const mailer = MAIL_USER && MAIL_PASS
+  ? nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: MAIL_USER, pass: MAIL_PASS } })
+  : null;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const detroit = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Detroit", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+type Mail = { subject: string; lines: string[]; button?: { label: string; url: string }; foot?: string };
+function render(m: Mail) {
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;color:#0b1f3a;font-size:16px;line-height:1.45">
+    ${m.lines.map((l, i) => (i === 0 ? `<h2 style="margin:0 0 12px">${esc(l)}</h2>` : `<p>${esc(l)}</p>`)).join("")}
+    ${m.button && APP_URL ? `<p style="margin:22px 0"><a href="${esc(m.button.url)}" style="background:#c9a227;color:#0b1f3a;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">${esc(m.button.label)}</a></p>` : ""}
+    <p style="color:#5b6b80;font-size:13px;margin-top:24px">${esc(m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email.")}</p></div>`;
+  const text = [...m.lines, ...(m.button && APP_URL ? [m.button.label + ": " + m.button.url] : []), "", m.foot ?? "Sent by the " + MAIL_NAME + ". Don't forward this email."].join("\n\n");
+  return { html, text };
+}
+// One message per 50 people, everyone in Bcc, so no one sees anyone else's address.
+async function sendMail(to: string[], m: Mail): Promise<number> {
+  const list = [...new Set(to.filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)).map((e) => e.toLowerCase()))];
+  if (!mailer || !list.length) return 0;
+  const { html, text } = render(m);
+  const from = `"${MAIL_NAME.replace(/"/g, "")}" <${MAIL_USER}>`;
+  let sent = 0;
+  for (let i = 0; i < list.length; i += 50) {
+    const batch = list.slice(i, i + 50);
+    try {
+      await mailer.sendMail(batch.length === 1 ? { from, to: batch[0], subject: m.subject, html, text } : { from, to: from, bcc: batch, subject: m.subject, html, text });
+      sent += batch.length;
+    } catch (e) { console.error("email failed", (e as Error).message); }
+  }
+  return sent;
+}
+// Each email goes out once: the first caller to record its key sends it.
+// deno-lint-ignore no-explicit-any
+async function once(db: any, key: string): Promise<boolean> {
+  const { error } = await db.from("email_log").insert({ key: key.slice(0, 200) });
+  if (!error) return true;
+  if (error.code !== "23505") console.error("email_log", error.message);
+  return false;
+}
+// deno-lint-ignore no-explicit-any
+async function emailsOf(db: any, ids: string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const { data } = await db.from("profiles").select("email").in("id", ids).eq("active", true);
+  return (data ?? []).map((p: { email: string | null }) => p.email ?? "").filter(Boolean);
+}
 
 const recent = (iso: string, minutes = 5) => Date.now() - new Date(iso).getTime() < minutes * 60_000;
 const short = (s: string, n = 140) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -70,7 +125,46 @@ Deno.serve(async (req) => {
     const isBoard = me.role === "board" || me.role === "admin";
     const isAdmin = me.role === "admin";
 
+    // ---- Email-only requests ----
+    if (type === "email_test") {
+      // An administrator checks that email works. Goes only to their own address.
+      if (!isAdmin) return json({ error: "Not allowed" }, 403);
+      if (!mailer) return json({ error: "Email isn't set up yet: add GMAIL_USER and GMAIL_APP_PASSWORD to the notify function's secrets." }, 400);
+      const n = await sendMail([user.email ?? ""], { subject: "Test email from the " + MAIL_NAME,
+        lines: ["Email is working", "This is a test from the " + MAIL_NAME + ". If you're reading it, vote emails and voting links will reach members.",
+          "If it landed in spam, mark it \"Not spam\" so future emails arrive in the inbox."], foot: "Sent because an administrator tapped Send me a test email." });
+      return n ? json({ emailed: n }) : json({ error: "Gmail refused the email. Check the App Password in the function's secrets." }, 502);
+    }
+    if (type === "vote_receipt") {
+      // A member just voted in a member vote: confirm it to the email on their account. Never says how they voted.
+      const { data: v } = await db.from("poll_voters").select("receipt").eq("poll_id", id).eq("user_id", me.id).maybeSingle();
+      if (!v) return json({ error: "Not allowed" }, 403);
+      const { data: p } = await db.from("polls").select("title").eq("id", id).single();
+      if (!p || !(await once(db, `poll_receipt:${id}:${me.id}`))) return json({ emailed: 0 });
+      const n = await sendMail([user.email ?? ""], { subject: "Your ballot was recorded: " + short(p.title, 80),
+        lines: ["Your ballot was recorded", `Your secret ballot in "${p.title}" was counted. Your receipt code is ${v.receipt}.`,
+          `This confirmation goes to ${user.email}, the email on your Member Hub account. Each member can vote once. Ballots are secret, so this email doesn't say how you voted.`,
+          "If you didn't vote, tell the board right away: someone may be using your account."],
+        button: { label: "See the vote", url: APP_URL + "?vote=" + id } });
+      return json({ emailed: n });
+    }
+    if (type === "board_vote_receipt") {
+      // A board member just voted (or changed their vote): confirm it, with their choice, to the email on their account.
+      const { data: b } = await db.from("board_vote_ballots").select("choice, cast_at").eq("vote_id", id).eq("user_id", me.id).maybeSingle();
+      if (!b || !recent(b.cast_at)) return json({ error: "Not allowed" }, 403);
+      const { data: v } = await db.from("board_votes").select("title, options, audience").eq("id", id).single();
+      if (!v || !(await once(db, `bvote_receipt:${id}:${me.id}:${b.cast_at}`))) return json({ emailed: 0 });
+      const ex = v.audience === "exec" ? "executive board vote" : "board vote";
+      const n = await sendMail([user.email ?? ""], { subject: "Your vote was recorded: " + short(v.title, 80),
+        lines: ["Your vote was recorded", `Your ${ex} on "${v.title}": ${(v.options as string[])[b.choice] ?? "?"}.`, `Recorded ${detroit(b.cast_at)}.`,
+          `This confirmation goes to ${user.email}, the email on your Member Hub account. You can change your vote until it closes, and you'll get a new confirmation each time.`,
+          "If you didn't vote, tell the President right away: someone may be using your account."],
+        button: { label: "See the vote", url: APP_URL + "?bvote=" + id } });
+      return json({ emailed: n });
+    }
+
     let audience: "all" | "board" | "admins" | "user" | "users" | "people" = "all";
+    let mail: { to: string[]; key: string; m: Mail } | null = null;
     let target: string | null = null;
     let targets: string[] = [];
     let msg: { title: string; body: string; url: string; tag?: string };
@@ -94,6 +188,13 @@ Deno.serve(async (req) => {
       if (!p) return json({ error: "Not found" }, 404);
       const later = new Date(p.opens_at) > new Date();
       msg = { title: later ? "🗳️ Vote scheduled" : "🗳️ New vote is open", body: p.title, url: "#/votes/" + id, tag: "poll-" + id };
+      const { data: all } = await db.from("profiles").select("email").eq("active", true).neq("id", me.id);
+      mail = { to: (all ?? []).map((x: { email: string | null }) => x.email ?? ""), key: "poll_open:" + id, m: {
+        subject: (later ? "Vote coming up: " : "Vote now: ") + short(p.title, 90),
+        lines: [later ? "A union vote is coming up" : "A union vote is open", p.title,
+          later ? `Voting opens ${detroit(p.opens_at)} and closes ${detroit(p.closes_at)}.` : `Voting closes ${detroit(p.closes_at)}.`,
+          "Tap the button to open the vote in the Member Hub. Your ballot is secret, and you can vote once."],
+        button: { label: "Open the vote", url: APP_URL + "?vote=" + id } } };
     } else if (type === "survey") {
       if (!isBoard) return json({ error: "Not allowed" }, 403);
       const { data: v } = await db.from("surveys").select("title, status").eq("id", id).single();
@@ -155,6 +256,11 @@ Deno.serve(async (req) => {
       if (type === "board_vote") {
         if (v.created_by !== me.id || !recent(v.created_at)) return json({ error: "Not allowed" }, 403);
         msg = { title: `🗳️ ${ex}: please vote`, body: `${short(v.title, 100)} · from ${me.full_name}`, url: "#/bvotes/" + id, tag: "bvote-" + id };
+        mail = { to: await emailsOf(db, voters.filter((x: string) => x !== me.id)), key: "bvote_open:" + id, m: {
+          subject: `${ex}: please vote`,
+          lines: [`${ex}: please vote`, v.title, `Started by ${me.full_name}. It closes when one choice gets more than half of the board, or when everyone has voted.`,
+            "Tap the button to open the vote in the Member Hub."],
+          button: { label: "Open the vote", url: APP_URL + "?bvote=" + id } } };
       } else {
         if (v.status !== "closed" || !v.closed_at || !recent(v.closed_at)) return json({ error: "Not allowed" }, 403);
         const { data: ballots } = await db.from("board_vote_ballots").select("choice").eq("vote_id", id);
@@ -265,7 +371,9 @@ Deno.serve(async (req) => {
         if (code === 404 || code === 410) { await db.from("push_subscriptions").delete().eq("id", s.id); removed++; }
       }
     }));
-    return json({ sent, removed });
+    let emailed = 0;
+    if (mail && mailer && (await once(db, mail.key))) emailed = await sendMail(mail.to, mail.m);
+    return json({ sent, removed, emailed });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e) }, 500);

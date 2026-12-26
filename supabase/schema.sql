@@ -2791,6 +2791,11 @@ begin
   if v.id is null or not public.board_vote_visible(v.audience) then raise exception 'Vote not found.'; end if;
   if not exists (select 1 from public.board_vote_voters(v.audience) x where x = auth.uid()) then raise exception 'You are not a voter on this question.'; end if;
   if v.status <> 'open' then raise exception 'This vote is closed.'; end if;
+  -- Same switch as member votes: when on, vote within 30 minutes of opening an emailed voting link.
+  if coalesce((select value from public.app_settings where key = 'vote_email_link'), 'false'::jsonb) = 'true'::jsonb
+     and not public.vote_link_fresh() then
+    raise exception 'EMAIL_LINK_REQUIRED: For security, open the voting link we email you, then vote within 30 minutes.';
+  end if;
   if now() >= v.closes_at then perform public.board_vote_settle(p_id); raise exception 'This vote is closed.'; end if;
   if p_choice < 0 or p_choice >= cardinality(v.options) then raise exception 'Pick one of the choices.'; end if;
   insert into public.board_vote_ballots(vote_id, user_id, choice) values (p_id, auth.uid(), p_choice)
@@ -3347,3 +3352,15 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.ia_my_requests() from public, anon;
 grant execute on function public.ia_my_requests() to authenticated;
+
+-- =====================================================================
+-- 31. VOTE EMAILS
+-- The notify function emails everyone when a vote opens, and emails each
+-- voter a confirmation after they vote. This table only stops the same
+-- email going out twice. It holds no times and never a member's choice.
+-- =====================================================================
+create table if not exists public.email_log (
+  key text primary key check (length(key) <= 200)
+);
+alter table public.email_log enable row level security;
+-- No policies: only the notify function (service role) reads or writes it.

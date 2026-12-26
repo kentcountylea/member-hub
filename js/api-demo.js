@@ -281,7 +281,8 @@ export const api = {
     async get(id) { const v = this._all().find(x => x.id === id); if (!v || (v.audience === "exec" && !this._voters("exec").includes(db.me))) return null; return wait(JSON.parse(JSON.stringify(v))); },
     async myBallots() { return wait(this._all().flatMap(v => v.ballots.filter(b => b.user_id === db.me).map(b => ({ vote_id: v.id, choice: b.choice })))); },
     async create(f) { if (!isBoard()) throw new Error("Only board members can start a board vote."); const opts = f.options.map(o => o.trim()).filter(Boolean); if (opts.length < 2) throw new Error("Give 2 to 6 choices."); const v = { id: uuid(), title: f.title.trim(), description: f.description || "", options: opts, audience: f.audience, created_by: db.me, created_at: now(), closes_at: f.closes_at, status: "open", ballots: [] }; this._all().unshift(v); save(); return wait(v.id); },
-    async cast(id, choice) { const v = this._all().find(x => x.id === id); if (!v || v.status !== "open") throw new Error("This vote is closed."); v.ballots = v.ballots.filter(b => b.user_id !== db.me); v.ballots.push({ user_id: db.me, choice, cast_at: now() }); const c = this._settle(v); save(); return wait(c); },
+    async cast(id, choice) { const v = this._all().find(x => x.id === id); if (!v || v.status !== "open") throw new Error("This vote is closed.");
+      need(!(db.settings?.vote_email_link ?? true) || api.voteLink.fresh(), "For security, open the voting link we email you, then vote within 30 minutes."); v.ballots = v.ballots.filter(b => b.user_id !== db.me); v.ballots.push({ user_id: db.me, choice, cast_at: now() }); const c = this._settle(v); save(); return wait(c); },
     async close(id) { const v = this._all().find(x => x.id === id); const c = this._settle(v, true); save(); return wait(c); },
     async share(id, on) { const v = this._all().find(x => x.id === id); v.shared_at = on ? now() : null; save(); await wait(); },
     async decisions() { return wait(this._all().filter(v => v.status === "closed" && v.shared_at).map(v => ({ ...v, counts: v.options.map((_, i) => v.ballots.filter(b => b.choice === i).length), ballots: undefined }))); },
@@ -703,6 +704,7 @@ export const api = {
     async signOut(userId) { need(isAdmin(), "Not available."); db.secSignedOut = { ...(db.secSignedOut || {}), [userId]: now() }; save(); return 1; },
     async log() {}
   },
+  email: { async test() { await wait(); return { emailed: 1 }; } },
   voteLink: {
     fresh() { return !!db.voteLinkAt && Date.now() - new Date(db.voteLinkAt) < 1800e3; },
     expiresAt() { return db.voteLinkAt ? new Date(new Date(db.voteLinkAt).getTime() + 1800e3) : null; },
