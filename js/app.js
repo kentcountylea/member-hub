@@ -179,13 +179,20 @@ async function boot() {
   if (/^[A-Z0-9-]{6,20}$/.test(joinCode)) S.joinCode = joinCode;
   // The shared poster / "Invite a coworker" QR code: opens the request form, which the board reviews.
   if (new URLSearchParams(location.search).has("request")) S.wantRequest = true;
+  // Back after a refresh: pick up where they left off. A different link starts over.
+  const mem = joinMem.get();
+  if (S.joinCode ? mem?.draft && mem.draft.code === S.joinCode : mem) { S.joinDraft = mem.draft || null; S.joinCode ||= mem.code || null; if (!S.joinCode && mem.want) S.wantRequest = true; }
+  else if (S.joinCode) joinMem.set({ code: S.joinCode });
+  if (S.wantRequest && !S.joinDraft) joinMem.set({ want: true });
   // Whose QR code or link it was, so the member who shared it gets credit.
   const by = (new URLSearchParams(location.search).get("by") || "").toUpperCase();
-  try { if (S.wantRequest) sessionStorage.setItem("refBy", /^[A-Z0-9]{4,12}$/.test(by) ? by : ""); S.refBy = sessionStorage.getItem("refBy") || null; } catch { S.refBy = by || null; }
+  try { if (new URLSearchParams(location.search).has("request")) sessionStorage.setItem("refBy", /^[A-Z0-9]{4,12}$/.test(by) ? by : ""); S.refBy = sessionStorage.getItem("refBy") || null; } catch { S.refBy = by || null; }
+  // A slow connection: show the logo instead of a blank page.
+  setTimeout(() => { if (!app.querySelector(".auth, .topbar")) app.innerHTML = rend(html`<div class="auth"><div class="brand">${I.logo}<h1>${C.appName}</h1><p>Connecting…</p></div></div>`); }, 1200);
   S.session = await api.init(async (event, session) => {
     if (event === "PASSWORD_RECOVERY") { S.recovery = true; }
     const was = !!S.session; S.session = session;
-    if (session) { S.joinCode = null; S.wantRequest = false; }
+    if (session) { S.joinCode = null; S.wantRequest = false; joinMem.clear(); }
     if (!session) { S.me = null; localStorage.removeItem(HOME_CACHE); render(); return; }
     if (!was || event === "SIGNED_IN" || event === "USER_UPDATED") { await loadMe(); render(); }
   });
@@ -214,22 +221,34 @@ function logOpen() {
   api.security.log("app_open", { app: isStandalone(), screen: `${screen.width}x${screen.height}`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "" });
 }
 
+// Where a new member is in signing up, so leaving to check a paystub (or a refresh) doesn't lose the invite or
+// what they typed. Kept in this browser tab only, for 2 hours, and never includes a password.
+const joinMem = {
+  get() { try { const m = JSON.parse(sessionStorage.getItem("joinMem") || "null"); return m && Date.now() - m.at < 72e5 ? m : null; } catch { return null; } },
+  set(m) { try { sessionStorage.setItem("joinMem", JSON.stringify({ ...m, at: Date.now() })); } catch {} },
+  clear() { S.joinDraft = null; try { sessionStorage.removeItem("joinMem"); } catch {} }
+};
+
 const HOME_CACHE = "homeCache";
 function saveHomeCache() {
   if (DEMO || viewAs() || !S.session) return;
   try { localStorage.setItem(HOME_CACHE, JSON.stringify({ uid: S.session.user?.id, at: Date.now(), html: app.innerHTML })); } catch {}
 }
 async function loadMe() {
+  S.meError = false;
   try {
+    // A dropped signal is not the same as an inactive account. (The request already retries on its own.)
     S.me = await api.me();
+  } catch (e) { console.error(e); S.me = null; S.meError = true; return; }
+  try {
     if (S.me?.active) {
-      const [names, officer] = await Promise.all([api.directoryNames(), api.security.isOfficer().catch(() => false)]);
+      const [names, officer] = await Promise.all([api.directoryNames().catch(() => []), api.security.isOfficer().catch(() => false)]);
       names.forEach(n => S.names.set(n.id, n)); S.secOfficer = officer;
       await loadPhotos();
       resubscribePush();
       logOpen();
     }
-  } catch (e) { console.error(e); S.me = null; }
+  } catch (e) { console.error(e); }
 }
 
 async function refreshCounts() {
@@ -300,7 +319,10 @@ let renderSeq = 0;
 async function render() {
   const seq = ++renderSeq;
   $$(".modal-wrap").forEach(m => m.remove());
+  // Still signed in on this phone, but the login couldn't be renewed without a signal.
+  if (!S.session && !S.recovery && !S.joinCode && !S.wantRequest && !S.joinDraft && api.savedLogin?.()) return renderNoSignal();
   if (!S.session || S.recovery) return renderAuth();
+  if (!S.me && S.meError) return renderNoSignal();
   if (!S.me || !S.me.active) return renderInactive();
   if (!S.me.birth_date && !viewAs()) return renderNeedDob();
   const h = location.hash || "#/home";
@@ -353,8 +375,9 @@ function renderAuth() {
   if (recovering) return showReset(panel);
   // Startup can draw this screen twice, so the invite or request stays pending until they pick Sign in or sign in.
   if (S.joinCode || S.wantRequest) history.replaceState(null, "", location.pathname + location.hash);
+  if (S.joinDraft) return showJoinDetails(panel, S.joinDraft.code, S.joinDraft.inv, S.joinDraft.vals);
   if (S.joinCode) return acceptInvite(panel, S.joinCode);
-  if (S.wantRequest) return showRequest(panel);
+  if (S.wantRequest) return showJoin(panel, "", false, true);
   if (S.pendingAnswer) return showJoin(panel, "", true);
   showSignIn(panel);
 }
@@ -383,14 +406,14 @@ function authTabs(on) {
 function wireTabs(panel) { $$(".tabs button", panel).forEach(b => b.onclick = () => b.dataset.t === "in" ? showSignIn(panel) : showJoin(panel)); }
 
 function showSignIn(panel) {
-  S.joinCode = null; S.wantRequest = false;
+  S.joinCode = null; S.wantRequest = false; joinMem.clear();
   panel.innerHTML = rend(html`${authTabs("in")}
     <form id="f"><label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
     <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
     <div id="msg"></div>
     <button class="btn btn-primary btn-block" style="margin-top:16px">Sign in</button></form>
     <p class="center small" style="margin-top:14px"><a href="#" id="forgot">Forgot password?</a></p>
-    <p class="center small">No invite code? <a href="#" id="reqInv">Request an invite</a></p>
+    <p class="center small">New here? <a href="#" id="goJoin">Join the ${C.appName}</a></p>
     ${DEMO ? html`<div class="note">Demo: type any email and password.</div>` : ""}
     ${C.supportEmail ? html`<p class="center small muted">Locked out? Email <a href="mailto:${C.supportEmail}">${C.supportEmail}</a></p>` : ""}`);
   wireTabs(panel);
@@ -399,7 +422,7 @@ function showSignIn(panel) {
     try { await busy(btn, () => api.signIn($("#em").value, $("#pw").value)); } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
   $("#forgot", panel).onclick = e => { e.preventDefault(); showForgot(panel); };
-  $("#reqInv", panel).onclick = e => { e.preventDefault(); showRequest(panel); };
+  $("#goJoin", panel).onclick = e => { e.preventDefault(); showJoin(panel); };
 }
 function showForgot(panel) {
   panel.innerHTML = rend(html`<h2>Reset your password</h2><p class="muted small">We'll email you a link to set a new password.</p>
@@ -426,17 +449,19 @@ function showReset(panel) {
   };
 }
 // Join: with an employee number on the County dues list (approved automatically), or with an invite code.
-function showJoin(panel, prefill = "", nominated = false) {
+function showJoin(panel, prefill = "", nominated = false, invited = false) {
   if (prefill) return showJoinCode(panel, prefill);
+  joinMem.clear(); if (S.wantRequest) joinMem.set({ want: true });
   panel.innerHTML = rend(html`${authTabs("join")}
     ${nominated ? html`<div class="note" style="margin-top:8px"><b>You've been nominated.</b> Join the Member Hub to accept or decline. Already in the app? Tap <b>Sign in</b> above.</div>` : ""}
-    <p class="small muted" style="margin-top:8px">Members on the union's dues list can join with their County employee number. You're approved right away when it matches the last name on file.</p>
+    ${invited ? html`<h2 style="margin:12px 0 0">Join the ${C.appName}</h2>` : ""}
+    <p class="small muted" style="margin-top:8px">Members on the union's dues list can join with their County employee number. You're approved right away when it matches your name on file.</p>
     <form id="f"><label for="emp">Employee number</label>
     <input id="emp" inputmode="numeric" autocomplete="off" required pattern="[0-9]{3,8}" title="Your County employee number (digits only)" placeholder="e.g. 31234" style="letter-spacing:.06em;font-weight:700">
     <div class="hint">It's on your paystub. This isn't your badge number.</div>
     <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:16px">Continue</button></form>
     <p class="center small" style="margin-top:14px">Have an invite code from the board? <a href="#" id="useCode">Enter it here</a></p>
-    <p class="center small">Not on the dues list? <a href="#" id="reqInv2">Request an invite</a></p>
+    <p class="center small">Don't have your number, or not on the dues list? <a href="#" id="reqInv2">Ask the board for an invite</a></p>
     ${DEMO ? html`<div class="note">Demo: employee number <b>12345</b> matches; any other goes to the board.</div>` : ""}`);
   wireTabs(panel);
   $("#useCode", panel).onclick = e => { e.preventDefault(); showJoinCode(panel); };
@@ -462,9 +487,9 @@ function showJoinCode(panel, prefill = "") {
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
-function showJoinDetails(panel, code, inv) {
+function showJoinDetails(panel, code, inv, vals = null) {
   const emp = !code && inv.employee_id;
-  panel.innerHTML = rend(html`<h2>Create your account</h2>${emp ? html`<div class="note">Employee number <b>${emp}</b>. Your last name must match the County's payroll records.</div>` : html`<div class="ok">${I.check} Invite code accepted</div>`}
+  panel.innerHTML = rend(html`<h2>Create your account</h2>${emp ? html`<div class="note">Employee number <b>${emp}</b>. Your first and last name must match the County's payroll records. Nicknames are OK.</div>` : html`<div class="ok">${I.check} Invite code accepted</div>`}
     <form id="f">
       <fieldset class="su-group"><legend>About you</legend>
         <label for="nm">Legal name</label><input id="nm" autocomplete="name" value="${inv.full_name || ""}" ${inv.full_name ? "readonly" : ""} required placeholder="e.g. Robert Smith">
@@ -476,7 +501,7 @@ function showJoinDetails(panel, code, inv) {
         </div>
         <div class="note why-dob"><b>Why do we ask for your birthday?</b> ${DOB_HINT}</div>
         <div class="hint">${SEN_HINT}</div>
-        <label for="bd">Badge / employee # <span class="muted">(optional)</span></label><input id="bd" value="${inv.badge_number || ""}" ${inv.badge_number ? "readonly" : ""}>
+        <label for="bd">Badge number <span class="muted">(optional)</span></label><input id="bd" value="${inv.badge_number || ""}" ${inv.badge_number ? "readonly" : ""}>
       </fieldset>
       <fieldset class="su-group"><legend>Job</legend>
         <label for="sjob">What's your job? <span class="muted">(optional)</span></label>${jobSelect("sjob", "", "Pick one")}
@@ -495,7 +520,11 @@ function showJoinDetails(panel, code, inv) {
       <label class="check"><input type="checkbox" id="ag" required> I am a member of ${C.shortName} and will keep union business in this app confidential.</label>
       <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:8px">Create account</button>
     </form><p class="center small" style="margin-top:14px"><a href="#" id="bk">${emp ? "Use a different employee number" : "Use a different code"}</a></p>`);
-  $("#bk", panel).onclick = e => { e.preventDefault(); emp ? showJoin(panel) : showJoinCode(panel); };
+  $("#bk", panel).onclick = e => { e.preventDefault(); S.joinCode = null; joinMem.clear(); emp ? showJoin(panel) : showJoinCode(panel); };
+  const KEEP = ["nm", "pn", "dob", "sd", "bd", "sjob", "mph", "em"];
+  if (vals) KEEP.forEach(k => { const el = $("#" + k, panel); if (el && !el.readOnly && vals[k]) el.value = vals[k]; });
+  const remember = () => { S.joinDraft = { code: code || null, inv: { employee_id: inv.employee_id || null, full_name: inv.full_name || null, badge_number: inv.badge_number || null }, vals: Object.fromEntries(KEEP.map(k => [k, $("#" + k, panel)?.value || ""])) }; joinMem.set({ draft: S.joinDraft }); };
+  remember(); $("#f", panel).addEventListener("input", remember);
   $("#f", panel).onsubmit = async e => {
     e.preventDefault();
     if ($("#p1").value !== $("#p2").value) return $("#msg").innerHTML = rend(html`<div class="err">Passwords don't match.</div>`);
@@ -503,21 +532,24 @@ function showJoinDetails(panel, code, inv) {
       const sd = $("#sd").value;
       if (emp) {
         // Matched on the dues list → account now. Otherwise the details go to the board as an invite request.
-        const chk = await busy(e.submitter, () => api.employeeCheck(emp, $("#nm").value.trim(), $("#em").value.trim()));
-        const r0 = chk.status;
-        // Matched, but the contact list has another email: ask which one they want to use.
+        const chk = await busy(e.submitter, () => api.employeeCheck(emp, $("#nm").value.trim(), $("#em").value.trim(), sd));
+        let r0 = chk.status;
+        if (r0 === "ok" && !await confirmSeniority(chk.seniority)) { $("#sd").focus(); return; }
+        // Matched, but the contact list has another email: use that one, or the board approves the new one.
         if (r0 === "ok" && chk.email_on_file && !chk.email_matches) {
           const pick = await chooseJoinEmail($("#em").value.trim(), chk.email_on_file, typed => api.employeeCheck(emp, $("#nm").value.trim(), typed));
           if (!pick) return;
-          $("#em").value = pick;
+          if (pick.board) r0 = "new_email"; else { $("#em").value = pick.email; remember(); }
         }
         if (r0 !== "ok") {
-          const why = { no_match: "employee number and last name didn't match the dues list", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member" }[r0] || r0;
+          const why = { no_match: "employee number and name didn't match the dues list", new_email: "the number and name match, but they want to use a different email than the one on file. Check that it's really them", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member" }[r0] || r0;
           await busy(e.submitter, () => api.inviteRequests.request({ name: $("#nm").value.trim(), badge: $("#bd").value.trim(), email: $("#em").value, phone: $("#mph").value.trim(),
-            note: `Tried to join with employee # ${emp}: ${why}.` }));
+            note: `Tried to join with employee # ${emp}: ${why}.`, ref: S.refBy }));
+          api.push.notify("invite_request").catch(() => {});
+          joinMem.clear(); S.wantRequest = false;
           panel.innerHTML = rend(html`<h2>Sent to the board</h2>
-            <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>.` : html`We couldn't match employee number <b>${emp}</b> with the last name you entered on the union's dues list.`}</p>
-            <p class="muted">We've sent your details to the board. Once they confirm you're a member, you'll get an invite by email.</p>
+            <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>` : r0 === "new_email" ? html`Your number and name match. Because you're using a new email, a board member will confirm it's you first.` : html`We couldn't match employee number <b>${emp}</b> with the name you entered on the union's dues list.`}</p>
+            <p class="muted">We've sent your details to the board. Once they confirm you're a member, they'll text or email you a link to finish joining.</p>
             <p class="center small" style="margin-top:14px"><a href="#" id="bk2">Back to sign in</a></p>`);
           $("#bk2", panel).onclick = ev => { ev.preventDefault(); showSignIn(panel); };
           return;
@@ -526,34 +558,34 @@ function showJoinDetails(panel, code, inv) {
         const st = await busy(e.submitter, () => api.checkSeniority(code, $("#nm").value.trim(), sd));
         if (!await confirmSeniority(st)) { $("#sd").focus(); return; }
       }
-      const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value, job: $("#sjob")?.value || null }));
+      const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value, job: $("#sjob")?.value || null, ref: S.refBy }));
       if (!r.needsConfirm) setTimeout(() => api.push.notify("new_member", null).catch(() => {}), 1500);
       if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>`);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
 // Joining with an employee number: the contact list has a different email. The one on file is shown hidden;
-// to use it the person types it in full. Resolves to the chosen email, or null if they cancel.
+// to use it the person types it in full. A new email goes to the board. Resolves to { email }, { board: true }, or null if they cancel.
 function chooseJoinEmail(typed, onFile, recheck) {
   return new Promise(resolve => {
     let done = false; const finish = v => { if (!done) { done = true; resolve(v); } };
     modal(html`<h2>Which email do you want to use?</h2>
       <p class="small">The union's contact list has a different email for you: <b>${onFile}</b>.</p>
-      <label class="option" style="margin-top:8px"><input type="radio" name="ep" value="new" checked> Use <b>${typed}</b> (what I just entered)</label>
-      <label class="option"><input type="radio" name="ep" value="file"> Use the email on file (${onFile})</label>
-      <div id="epf" hidden><label for="epv">Type the email on file</label><input id="epv" type="email" autocomplete="email" placeholder="${onFile}"><div class="hint">For your privacy we only show part of it.</div></div>
+      <label class="option" style="margin-top:8px"><input type="radio" name="ep" value="file" checked><span>Use the email on file (${onFile})<br><span class="small muted">You're in right away</span></span></label>
+      <label class="option"><input type="radio" name="ep" value="new"><span>Use <b>${typed}</b><br><span class="small muted">A board member confirms it's you first</span></span></label>
+      <div id="epf"><label for="epv">Type the email on file</label><input id="epv" type="email" autocomplete="email" placeholder="${onFile}"><div class="hint">For your privacy we only show part of it.</div></div>
       <div id="epm"></div>
       <div class="hint">You'll sign in with this email, and union emails go to it.</div>
-      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button type="button" class="btn btn-primary" id="epok">Use this email</button></div>`, (m, close) => {
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button type="button" class="btn btn-primary" id="epok">Continue</button></div>`, (m, close) => {
       const which = () => m.querySelector("input[name=ep]:checked").value;
       $$("input[name=ep]", m).forEach(r => r.onchange = () => { $("#epf", m).hidden = which() !== "file"; if (which() === "file") $("#epv", m).focus(); });
       $("#epok", m).onclick = async ev => {
-        if (which() === "new") { finish(typed); return close(); }
+        if (which() === "new") { finish({ board: true }); return close(); }
         const v = $("#epv", m).value.trim();
         try {
           const r = await busy(ev.currentTarget, () => recheck(v));
-          if (r.status === "ok" && r.email_matches) { finish(v); close(); }
-          else $("#epm", m).innerHTML = rend(html`<div class="err">That isn't the email on file. Check it, or use the one you entered.</div>`);
+          if (r.status === "ok" && r.email_matches) { finish({ email: v }); close(); }
+          else $("#epm", m).innerHTML = rend(html`<div class="err">That isn't the email on file. Check it, or choose the other option.</div>`);
         } catch (err) { $("#epm", m).innerHTML = rend(html`<div class="err">${err.message}</div>`); }
       };
       const obs = new MutationObserver(() => { if (!m.isConnected) { obs.disconnect(); finish(null); } });
@@ -584,6 +616,13 @@ const isMyBirthday = () => { const b = S.me?.birth_date; if (!b) return false; c
   if (m === t.getMonth() + 1 && d === t.getDate()) return true;
   const leap = y => new Date(y, 1, 29).getMonth() === 1;
   return m === 2 && d === 29 && !leap(t.getFullYear()) && t.getMonth() === 1 && t.getDate() === 28; };
+function renderNoSignal() {
+  app.innerHTML = rend(html`<div class="auth"><div class="brand">${I.logo}<h1>${C.appName}</h1></div>
+    <div class="panel"><h2>Can't connect</h2><p class="muted">We couldn't reach the ${C.appName}. Check your signal or Wi-Fi, then try again. Your account is fine.</p>
+    <button class="btn btn-primary btn-block" id="again">Try again</button></div></div>`);
+  const go = async () => { removeEventListener("online", go); const b = $("#again"); if (!b) return; b.disabled = true; b.textContent = "Connecting…"; if (!S.session) return location.reload(); await loadMe(); render(); };
+  $("#again").onclick = go; addEventListener("online", go);
+}
 function renderInactive() {
   app.innerHTML = rend(html`<div class="auth"><div class="brand">${I.logo}<h1>${C.appName}</h1></div>
     <div class="panel"><h2>Access paused</h2><p class="muted">Your member access is currently inactive. If you think this is a mistake, please contact a board member${C.supportEmail ? html` at <a href="mailto:${C.supportEmail}">${C.supportEmail}</a>` : ""}.</p>
@@ -2039,7 +2078,7 @@ function boardInviteMessage(name, code) {
   const subject = `Your ${C.appName} board member invite`;
   const body = `Hi ${first},\n\nYou've been added as a board member on the ${C.appName}, our union's member app.\n\n` +
     `1. Tap this link to accept: ${inviteLink(code)}\n2. Create your password.\n` +
-    `   (If the link doesn't open, go to ${appUrl()}, tap "Join with invite code" and enter: ${code})\n` +
+    `   (If the link doesn't open, go to ${appUrl()}, tap Join, choose "Enter it here" and type: ${code})\n` +
     `3. Your board title is already set. Go to More → My profile and add your phone, contact email and a short note for the Board directory.\n\n` +
     `Tip: add the app to your phone's home screen so you get vote alerts and member messages.\n\n` +
     `This code works once and is just for you.\n\n${S.me.full_name || ""}`;
@@ -2153,7 +2192,7 @@ function viewAbout() {
     title: "Voting & privacy", back: true,
     body: html`<div class="card"><h2>${I.shield} How the secret ballot works</h2>
       <ol style="padding-left:20px;margin:0">
-        <li>Only verified members (signed up with a one-time invite code) can vote.</li>
+        <li>Only verified members (on the union's dues list or confirmed by the board) can vote.</li>
         <li>When you vote, the system does two separate things: it checks you off the voter list, and it adds +1 to your choice's count.</li>
         <li><b>Your name and your choice are never saved together.</b> No screen, report, or admin tool can show how a person voted, because that information doesn't exist.</li>
         <li>The system stops anyone from voting twice.</li>
@@ -4123,7 +4162,7 @@ let rosterFilter = "not", rosterQuery = "";
 function sendRosterInvite(r, code) {
   const first = (r.full_name || "").split(" ")[0] || "there";
   const subject = `Your invite to the ${C.appName}`;
-  const body = `Hi ${first},\n\nThe ${C.shortName} board has a new member app for votes, union news and messages with the board.\n\nTap this link to join: ${inviteLink(code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap "Join with invite code" and enter: ${code}\n\nThe code is just for you and works once.`;
+  const body = `Hi ${first},\n\nThe ${C.shortName} board has a new member app for votes, union news and messages with the board.\n\nTap this link to join: ${inviteLink(code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap Join, choose "Enter it here" and type: ${code}\n\nThe code is just for you and works once.`;
   const num = String(r.phone || "").replace(/[^\d+]/g, "");
   modal(html`<h2>Invite ${r.full_name}</h2>
     <p class="small muted">Personal code <b>${code}</b>. It works once and signs them up as a member.</p>
@@ -4370,7 +4409,7 @@ async function loadMyRef() {
   const key = "myRef:" + S.me.id; S.myRef = localStorage.getItem(key);
   if (!S.myRef) try { S.myRef = await api.inviteRequests.myRef(); localStorage.setItem(key, S.myRef); } catch { S.myRef = null; }  // no signal: the plain code still works
 }
-const shareMessage = () => `Join me on the ${C.appName}: union news, votes and a direct line to the board.\n\nRequest your invite here. A board member approves each request:\n${requestLink()}`;
+const shareMessage = () => `Join me on the ${C.appName}: union news, votes and a direct line to the board.\n\nJoin here with your County employee number:\n${requestLink()}`;
 // Administrators: how many new members each person's QR code brought in.
 async function viewReferrals() {
   if (!isAdmin()) return { title: "Who's bringing in members", back: true, body: html`<div class="err">Administrators only.</div>` };
@@ -4395,7 +4434,7 @@ async function viewQrFull() {
     body: html`<div class="qr-full" role="dialog" aria-label="Invite QR code">
       <h1>Join the ${C.appName}</h1>
       ${ok ? html`<div class="qr-full-code">${raw(qrSvg(requestLink()))}</div>` : html`<div class="err">Couldn't load the QR code. Check your connection and try again.</div>`}
-      <p><b>Point your phone camera here and tap the link.</b><br>Fill in the short form. A board member approves each request.</p>
+      <p><b>Point your phone camera here and tap the link.</b><br>Join with your County employee number, or ask the board for an invite.</p>
       <div class="qr-full-btns"><a class="btn btn-ghost" href="#/share">Send link instead</a><a class="btn btn-primary" href="#/home">Done</a></div></div>`,
     mount() {
       // Keep the screen from dimming while they scan. Let go as soon as this page closes.
@@ -4407,9 +4446,9 @@ async function viewShare() {
   let ok = true; await loadMyRef(); try { await loadQr(); } catch { ok = false; }
   return {
     title: "Invite a coworker", back: true,
-    body: html`<div class="card center"><h2 style="margin-top:0">Scan to request an invite</h2>
+    body: html`<div class="card center"><h2 style="margin-top:0">Scan to join</h2>
         ${ok ? html`<div class="qr-box">${raw(qrSvg(requestLink()))}</div>` : html`<div class="err">Couldn't load the QR code. The buttons below still work.</div>`}
-        <p class="small muted" style="margin:12px 0 0">Have them point their phone camera at this. They fill in a short form, and a board member approves them before they can get in.</p></div>
+        <p class="small muted" style="margin:12px 0 0">Have them point their phone camera at this. Members on the dues list join with their County employee number. Anyone else asks the board for an invite.</p></div>
       <button class="btn btn-primary btn-block" id="shLink">${navigator.share ? "Share the link" : "Copy the link"}</button>
       <a class="btn btn-ghost btn-block" style="margin-top:8px" href="flyer/join-poster.pdf" target="_blank" rel="noopener">${I.download} Open the printable poster</a>
       <p class="small muted center" style="margin-top:12px">Share it with KCSO FOPLC members only. This is your own code: administrators can see how many people you brought in. It never expires and any number of people can use it. The poster isn't tied to anyone.</p>`,
@@ -4422,7 +4461,7 @@ async function viewShare() {
   };
 }
 function inviteMessage(i) {
-  return `You're invited to the ${C.appName}${i.full_name ? `, ${i.full_name.split(" ")[0]}` : ""}.\n\nTap this link to accept and create your account:\n${inviteLink(i.code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap "Join with invite code" and enter: ${i.code}\n\nThis invite works once and is just for you.`;
+  return `You're invited to the ${C.appName}${i.full_name ? `, ${i.full_name.split(" ")[0]}` : ""}.\n\nTap this link to accept and create your account:\n${inviteLink(i.code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap Join, choose "Enter it here" and type: ${i.code}\n\nThis invite works once and is just for you.`;
 }
 async function viewAdminInvites() {
   if (!isBoard()) return { title: "Invite codes", back: true, body: html`<div class="err">Board members only.</div>` };

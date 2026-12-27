@@ -56,16 +56,18 @@ export const api = {
     });
     return data.session;
   },
+  // A saved login that hasn't been cleared (signing out, or a login the server refuses, clears it).
+  savedLogin() { try { return !!localStorage.getItem(`sb-${new URL(C.supabaseUrl).hostname.split(".")[0]}-auth-token`); } catch { return false; } },
   async signIn(email, password) { check(await sb.auth.signInWithPassword({ email: email.trim(), password })); },
   async signOut() { await sb.auth.signOut(); },
   async checkInvite(code) { return check(await sb.rpc("check_invite", { p_code: code })); },
   async checkSeniority(code, name, date) { return check(await sb.rpc("check_seniority", { p_code: code, p_name: name, p_date: date })); },
   async mySeniority(date, save) { return check(await sb.rpc("my_seniority", { p_date: date, p_save: !!save })); },
-  async employeeCheck(emp, name, email) { return check(await sb.rpc("employee_join_check2", { p_emp: emp, p_full: name, p_email: email || "" })); },
-  async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job }) {
+  async employeeCheck(emp, name, email, date) { return check(await sb.rpc("employee_join_check3", { p_emp: emp, p_full: name, p_email: email || "", p_date: date || null })); },
+  async signUp({ code, employee_id, email, password, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job, ref }) {
     const data = check(await sb.auth.signUp({
       email: email.trim(), password,
-      options: { data: { invite_code: (code || "").trim().toUpperCase(), employee_id: employee_id || null, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job: job || null },
+      options: { data: { invite_code: (code || "").trim().toUpperCase(), employee_id: employee_id || null, full_name, preferred_name, phone, badge_number, seniority_date, birth_date, job: job || null, ref: ref || null },
                  emailRedirectTo: location.origin + location.pathname }
     }));
     return { needsConfirm: !data.session };

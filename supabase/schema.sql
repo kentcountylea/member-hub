@@ -289,7 +289,11 @@ begin
   -- Joining with an employee number (section 37): no invite code, approved when it matches the dues list.
   if v_code = '' and v_emp is not null then
     if public.employee_join_status(v_emp, v_name) <> 'ok' then
-      raise exception 'EMPLOYEE_NO_MATCH: That employee number and last name don''t match the union''s dues list.';
+      raise exception 'EMPLOYEE_NO_MATCH: That employee number and name don''t match the union''s dues list.';
+    end if;
+    -- A different email from the one on file needs the board's approval (section 38).
+    if not public.employee_email_ok(v_emp, new.email) then
+      raise exception 'EMAIL_DIFFERS: The union has a different email on file for you. Use that email, or ask the board for an invite.';
     end if;
     if length(regexp_replace(coalesce(new.raw_user_meta_data->>'phone', ''), '\D', '', 'g')) < 10 then
       raise exception 'PHONE_REQUIRED: Please enter your mobile phone number.';
@@ -311,6 +315,10 @@ begin
      where r.employee_id = v_emp;
     insert into public.audit_log(actor_id, action, details)
     values (new.id, 'member.joined', jsonb_build_object('via', 'employee number', 'role', 'member'));
+    -- Credit the member whose QR code or link brought them here.
+    insert into public.referral_joins(user_id, referred_by)
+    select new.id, rc.user_id from public.referral_codes rc join public.profiles p on p.id = rc.user_id and p.active
+     where rc.code = upper(trim(new.raw_user_meta_data->>'ref')) on conflict do nothing;
     begin perform public.election_link_new_member(new.id); exception when undefined_function then null; end;
     begin
       insert into public.security_events(user_id, kind, detail) values (new.id, 'account_created', jsonb_build_object('role', 'member', 'via', 'employee number'));
@@ -342,6 +350,8 @@ begin
           left(trim(new.raw_user_meta_data->>'phone'), 30));
 
   update public.invite_codes set used_by = new.id, used_at = now() where code = inv.code;
+  -- Match them to the dues list now, so they can vote right away instead of after the next list loads.
+  perform public.dues_link_account(new.id);
   begin
     if nullif(new.raw_user_meta_data->>'seniority_date', '') is not null then
       perform public.store_seniority(new.id, (new.raw_user_meta_data->>'seniority_date')::date);
@@ -1521,6 +1531,14 @@ create table if not exists public.referral_codes (
 alter table public.referral_codes enable row level security;  -- no policies: only the functions below use it
 alter table public.invite_requests add column if not exists referred_by uuid references public.profiles(id) on delete set null;
 
+-- Joined with an employee number after opening someone's QR code (no invite request to carry the credit).
+create table if not exists public.referral_joins (
+  user_id     uuid primary key references public.profiles(id) on delete cascade,
+  referred_by uuid not null references public.profiles(id) on delete cascade,
+  at          timestamptz not null default now()
+);
+alter table public.referral_joins enable row level security;  -- no policies: only functions use it
+
 create or replace function public.my_referral_code() returns text
 language plpgsql security definer set search_path = public as $$
 declare v text;
@@ -1579,12 +1597,19 @@ begin
       from public.invite_codes ic join public.profiles j on j.id = ic.used_by
      where ic.created_by is not null and ic.created_by <> j.id
        and not exists (select 1 from public.invite_requests r where r.invite_code = ic.code)
-     group by ic.created_by)
-  select coalesce(req.uid, per.uid), p.full_name, coalesce(req.n, 0), coalesce(req.w, 0), coalesce(req.j, 0), coalesce(per.n, 0),
-         coalesce(req.names, '{}') || coalesce(per.names, '{}')
-    from req full join per on per.uid = req.uid
-    left join public.profiles p on p.id = coalesce(req.uid, per.uid)
-   order by coalesce(req.j, 0) + coalesce(per.n, 0) desc, coalesce(req.n, 0) desc, p.full_name;
+     group by ic.created_by),
+  emp as (
+    select rj.referred_by uid, count(*) n, array_agg(j.full_name order by j.created_at desc) names
+      from public.referral_joins rj join public.profiles j on j.id = rj.user_id group by rj.referred_by),
+  who as (select req.uid from req union select per.uid from per union select emp.uid from emp)
+  select who.uid, p.full_name, coalesce(req.n, 0), coalesce(req.w, 0), coalesce(req.j, 0) + coalesce(emp.n, 0), coalesce(per.n, 0),
+         coalesce(req.names, '{}') || coalesce(emp.names, '{}') || coalesce(per.names, '{}')
+    from who
+    left join req on req.uid is not distinct from who.uid
+    left join per on per.uid = who.uid
+    left join emp on emp.uid = who.uid
+    left join public.profiles p on p.id = who.uid
+   order by coalesce(req.j, 0) + coalesce(emp.n, 0) + coalesce(per.n, 0) desc, coalesce(req.n, 0) desc, p.full_name;
 end $$;
 revoke all on function public.referral_stats() from public, anon;
 grant execute on function public.referral_stats() to authenticated;
@@ -3935,6 +3960,18 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.dues_match(text, text) from public, anon, authenticated;
 
+-- Links one new account to its person on the dues list, by the same rules as a full sync.
+create or replace function public.dues_link_account(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v text;
+begin
+  select public.dues_match(full_name, preferred_name) into v from public.profiles where id = p_user and dues_employee_id is null;
+  if v is not null and not exists (select 1 from public.profiles where dues_employee_id = v) then
+    update public.profiles set dues_employee_id = v where id = p_user;
+  end if;
+end $$;
+revoke all on function public.dues_link_account(uuid) from public, anon, authenticated;
+
 -- In good standing for voting and running: on the current dues list, a board member or administrator,
 -- or verified by an administrator. Until a dues list is loaded, everyone active counts.
 create or replace function public.dues_eligible(p_user uuid) returns boolean
@@ -4162,6 +4199,11 @@ create table if not exists public.employee_join_attempts (
 );
 create index if not exists employee_join_attempts_at on public.employee_join_attempts(ip, at);
 alter table public.employee_join_attempts enable row level security;
+-- A roomful of members on one Wi-Fi can all join: only wrong tries count against a network.
+-- Every try counts against its employee number, so nobody can keep guessing at one person.
+alter table public.employee_join_attempts add column if not exists emp text;
+alter table public.employee_join_attempts add column if not exists failed boolean not null default true;
+create index if not exists employee_join_attempts_emp on public.employee_join_attempts(emp, at);
 
 -- Does this name end with the last name on the dues list? ("Samuel J. Vander Bent" ends with "VanderBent"; Jr, Sr, II… ignored)
 create or replace function public.last_name_matches(p_full text, p_last text) returns boolean
@@ -4170,13 +4212,31 @@ language sql immutable as $$
          public.norm_name(regexp_replace(trim(coalesce(p_full, '')), '[\s,]+(jr|sr|ii|iii|iv)\.?$', '', 'i')) like '%' || public.norm_name(p_last)
 $$;
 
+-- Does the first name fit the dues list? Nicknames count ("Bob" = Robert), and so does going by a middle name.
+create or replace function public.first_name_matches(p_full text, p_first text, p_middle text) returns boolean
+language sql stable security definer set search_path = public as $$
+  with t as (select public.norm_name(split_part(trim(coalesce(p_full, '')), ' ', 1)) f,
+                    public.norm_name(split_part(trim(coalesce(p_first, '')), ' ', 1)) d,
+                    public.norm_name(p_first) dfull, public.norm_name(p_middle) m)
+  select f <> '' and (f in (d, dfull) or (length(m) > 1 and f = m)
+         or exists (select 1 from public.name_nicknames n where (n.formal = d and n.nick = f) or (n.nick = d and n.formal = f))
+         -- two short forms of the same name: "Bob" and "Rob"
+         or exists (select 1 from public.name_nicknames a join public.name_nicknames b on b.formal = a.formal where a.nick = d and b.nick = f))
+    from t
+$$;
+revoke all on function public.first_name_matches(text, text, text) from public, anon, authenticated;
+
 -- 'ok', 'no_match', 'in_use' or 'not_eligible'. Internal: the sign-up check and the trigger share it.
 create or replace function public.employee_join_status(p_emp text, p_full text) returns text
 language plpgsql stable security definer set search_path = public as $$
 declare d public.dues_list%rowtype;
 begin
   select * into d from public.dues_list where employee_id = trim(coalesce(p_emp, ''));
-  if not found or not public.last_name_matches(p_full, d.last_name) then return 'no_match'; end if;
+  if not found or not public.last_name_matches(p_full, d.last_name)
+     -- the first name as payroll has it, or as the union's contact list has it
+     or not (public.first_name_matches(p_full, d.first_name, d.middle)
+             or exists (select 1 from public.member_roster r where r.employee_id = d.employee_id and public.first_name_matches(p_full, r.full_name, null)))
+  then return 'no_match'; end if;
   if exists (select 1 from public.profiles where dues_employee_id = d.employee_id) then return 'in_use'; end if;
   if coalesce(public.dues_exception_for(d.first_name || ' ' || d.last_name), '') in ('quit', 'retired')
      or coalesce(public.dues_exception_for(p_full), '') in ('quit', 'retired') then return 'not_eligible'; end if;
@@ -4187,14 +4247,16 @@ revoke all on function public.employee_join_status(text, text) from public, anon
 -- Called by the sign-up page before it creates the account. Says only ok / no_match / in_use / not_eligible.
 create or replace function public.employee_join_check(p_emp text, p_full text) returns text
 language plpgsql security definer set search_path = public as $$
-declare v_ip text := coalesce(public.request_ip(), 'unknown');
+declare v_ip text := coalesce(public.request_ip(), 'unknown'); st text;
 begin
-  if (select count(*) from public.employee_join_attempts where ip = v_ip and at > now() - interval '1 hour') >= 10 then
+  if (select count(*) from public.employee_join_attempts where ip = v_ip and failed and at > now() - interval '1 hour') >= 30
+     or (select count(*) from public.employee_join_attempts where emp = trim(p_emp) and at > now() - interval '1 hour') >= 10 then
     raise exception 'Too many tries. Please wait an hour, or ask the board for an invite code.';
   end if;
-  insert into public.employee_join_attempts(ip) values (v_ip);
+  st := public.employee_join_status(p_emp, p_full);
+  insert into public.employee_join_attempts(ip, emp, failed) values (v_ip, left(trim(p_emp), 20), st <> 'ok');
   delete from public.employee_join_attempts where at < now() - interval '1 day';
-  return public.employee_join_status(p_emp, p_full);
+  return st;
 end $$;
 revoke all on function public.employee_join_check(text, text) from public;
 grant execute on function public.employee_join_check(text, text) to anon, authenticated;
@@ -4210,14 +4272,22 @@ grant execute on function public.my_employee_id() to authenticated;
 
 -- =====================================================================
 -- 38. EMAIL ON FILE WHEN JOINING WITH AN EMPLOYEE NUMBER
--- If the contact list has a different email for that employee number, the
--- sign-up page asks which one they prefer. It only ever shows the email on
--- file partly hidden (j•••@gmail.com); to use it they type it in full.
+-- If the contact list has a different email for that employee number, they
+-- either use the one on file or their details go to the board for approval.
+-- The email on file is only ever shown partly hidden (j•••@gmail.com); to
+-- use it they type it in full. The sign-up trigger enforces this.
 -- =====================================================================
 create or replace function public.mask_email(e text) returns text
 language sql immutable as $$
   select case when position('@' in coalesce(e, '')) > 1 then left(e, 1) || '•••@' || split_part(e, '@', 2) end
 $$;
+
+create or replace function public.employee_email_ok(p_emp text, p_email text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select not exists (select 1 from public.member_roster where employee_id = trim(p_emp) and coalesce(trim(email), '') <> '')
+      or exists (select 1 from public.member_roster where employee_id = trim(p_emp) and lower(trim(email)) = lower(trim(coalesce(p_email, ''))))
+$$;
+revoke all on function public.employee_email_ok(text, text) from public, anon, authenticated;
 
 -- {status, email_on_file (hidden), email_matches}. Same limits as employee_join_check.
 create or replace function public.employee_join_check2(p_emp text, p_full text, p_email text) returns jsonb
@@ -4229,10 +4299,23 @@ begin
   select email into v_file from public.member_roster where employee_id = trim(p_emp) and email is not null order by id limit 1;
   return jsonb_build_object('status', 'ok',
     'email_on_file', public.mask_email(v_file),
-    'email_matches', v_file is null or lower(trim(v_file)) = lower(trim(coalesce(p_email, ''))));
+    'email_matches', public.employee_email_ok(p_emp, p_email));
 end $$;
 revoke all on function public.employee_join_check2(text, text, text) from public;
 grant execute on function public.employee_join_check2(text, text, text) to anon, authenticated;
+
+-- The same, plus whether their seniority date fits the list (matched / differs / not_on_list, never the list's date).
+create or replace function public.employee_join_check3(p_emp text, p_full text, p_email text, p_date date) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r jsonb := public.employee_join_check2(p_emp, p_full, p_email);
+begin
+  if r->>'status' = 'ok' and p_date is not null then
+    r := r || jsonb_build_object('seniority', public.seniority_lookup(p_full, p_date)->>'status');
+  end if;
+  return r;
+end $$;
+revoke all on function public.employee_join_check3(text, text, text, date) from public;
+grant execute on function public.employee_join_check3(text, text, text, date) to anon, authenticated;
 
 
 -- =====================================================================
