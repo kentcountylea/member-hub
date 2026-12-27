@@ -693,6 +693,14 @@ export const api = {
       log("member.updated", { member: p.full_name, role: p.role + " → " + role }); Object.assign(p, { role, active, title: role === "member" ? null : title || null }); const dl = (db.board || []).find(b => b.profile_id === id); if (dl) dl.title = p.title; save();
     },
     async signOutMember(id) { need(isBoard(), "Only board members can do this."); const p = db.profiles.find(x => x.id === id); need(isAdmin() || p.role === "member", "Only an administrator can sign out a board member or administrator."); log("member.signed_out", { member: p.full_name }); save(); return wait(1); },
+    async addMember(p) {
+      need(isBoard(), "Only board members can add members."); need(/\S\s+\S/.test(p.name.trim()), "Enter their first and last name.");
+      need(!db.profiles.some(x => x.email?.toLowerCase() === p.email.trim().toLowerCase()), "Someone already has an account with that email.");
+      if (!p.confirm && db.profiles.some(x => x.full_name.toLowerCase() === p.name.trim().toLowerCase())) return wait({ ask: ["has_account"] });
+      const id = uuid(); db.profiles.push({ id, full_name: p.name.trim(), preferred_name: p.preferred || null, email: p.email.trim(), phone: p.phone, badge_number: p.badge || null, seniority_date: p.seniority || null, job: p.job || null, role: "member", active: true, created_at: now() });
+      log("member.added", { member: p.name.trim() }); save();
+      return wait({ id, name: p.name.trim(), on_list: false, standing: isAdmin() && !!p.standing, seniority: null, emailed: true });
+    },
     async sendReset() { need(isBoard(), "Not allowed"); await wait(); },
     async deleteMember(id) {
       need(isAdmin(), "Only an administrator can delete members."); need(id !== db.me, "You can't delete your own account.");

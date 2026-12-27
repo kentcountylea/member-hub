@@ -169,6 +169,8 @@ async function boot() {
       else location.reload();
     });
   }
+  // Arriving from the "Set my password" email after a board member added them.
+  const welcome = new URLSearchParams(location.search).has("welcome"); if (welcome) S.welcome = true;
   const linkErr = /error_code=otp_expired|error=access_denied/.test(location.hash);
   const voteId = new URLSearchParams(location.search).get("vote");
   const bvoteId = new URLSearchParams(location.search).get("bvote");
@@ -209,11 +211,13 @@ async function boot() {
   if (voteId && /^[0-9a-f-]{8,40}$/i.test(voteId)) history.replaceState(null, "", location.pathname + "#/votes/" + voteId);
   else if (bvoteId && /^[0-9a-f-]{8,40}$/i.test(bvoteId)) history.replaceState(null, "", location.pathname + "#/bvotes/" + bvoteId);
   else if (electionId && /^[0-9a-f-]{8,40}$/i.test(electionId)) history.replaceState(null, "", location.pathname + "#/elections/" + electionId);
-  else if (linkErr) history.replaceState(null, "", location.pathname + "#/votes");
+  else if (linkErr) history.replaceState(null, "", location.pathname + (welcome ? "" : "#/votes"));
+  else if (welcome) history.replaceState(null, "", location.pathname + "#/home");
   addEventListener("hashchange", render);
   addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") logOpen(); });
   render();
-  if (linkErr) toast("That voting link has expired or was already used. Request a new one from the vote.", 6000);
+  if (linkErr && welcome) toast("That setup link has expired or was already used. Tap Forgot password? to get a new one.", 8000);
+  else if (linkErr) toast("That voting link has expired or was already used. Request a new one from the vote.", 6000);
 }
 // Security record of app use (time, device, IP). The server keeps at most one per 10 minutes per device.
 function logOpen() {
@@ -309,7 +313,7 @@ const ROUTES = [
   [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/setup$/, () => viewAdminSetup()], [/^#\/admin\/member\/([\w-]+)$/, m => viewMember(m[1])], [/^#\/admin\/person\/(\d+)$/, m => viewRosterPerson(m[1])], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/referrals$/, () => viewReferrals()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
   [/^#\/admin\/moderation$/, () => viewModeration()], [/^#\/admin\/audit$/, () => viewAudit()], [/^#\/admin\/push$/, () => viewPushSetup()],
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
-  [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
+  [/^#\/admin\/add$/, () => viewAddMember()], [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
   [/^#\/discipline$/, () => viewDiscipline()], [/^#\/discipline\/new$/, () => viewCaseForm(null)],
   [/^#\/discipline\/([^/]+)\/edit$/, m => viewCaseForm(m[1])], [/^#\/discipline\/([^/]+)$/, m => viewCase(m[1])]
 ];
@@ -437,14 +441,17 @@ function showForgot(panel) {
   };
 }
 function showReset(panel) {
-  panel.innerHTML = rend(html`<h2>Choose a new password</h2>
+  const hi = S.welcome;
+  panel.innerHTML = rend(html`<h2>${hi ? "Welcome! Choose your password" : "Choose a new password"}</h2>
+    ${hi ? html`<p class="small muted" style="margin-top:0">You'll sign in with your email and this password.</p>` : ""}
     <form id="f"><label for="p1">New password</label><input id="p1" type="password" minlength="8" autocomplete="new-password" required>
     <label for="p2">Confirm new password</label><input id="p2" type="password" minlength="8" autocomplete="new-password" required>
-    <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:16px">Save password</button></form>`);
+    ${hi ? html`<label class="check"><input type="checkbox" id="ag" required> I am a member of ${C.shortName} and will keep union business in this app confidential.</label>` : ""}
+    <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:16px">${hi ? "Save and continue" : "Save password"}</button></form>`);
   $("#f", panel).onsubmit = async e => {
     e.preventDefault();
     if ($("#p1").value !== $("#p2").value) return $("#msg").innerHTML = rend(html`<div class="err">Passwords don't match.</div>`);
-    try { await busy(e.submitter, () => api.updatePassword($("#p1").value)); S.recovery = false; toast("Password updated"); location.hash = "#/home"; await loadMe(); render(); }
+    try { await busy(e.submitter, () => api.updatePassword($("#p1").value)); S.recovery = false; S.welcome = false; toast(hi ? "You're all set" : "Password updated"); location.hash = "#/home"; await loadMe(); render(); }
     catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
@@ -3879,6 +3886,7 @@ async function viewAdmin() {
       <div class="big-btns">
         ${big("#/admin/members", "Members", "Everyone, and their account")}
         ${big("#/admin/invites", "Invites", "Invite someone or answer requests", reqWait)}
+        ${big("#/admin/add", "Add a member", "Create their account for them")}
         ${big("#/votes", "Votes", A ? "Start and manage union votes" : "Union votes and elections")}
         ${A ? big("#/admin/moderation", "Posts", "Approve Message Board posts", pending.length) : ""}
       </div>
@@ -4269,7 +4277,7 @@ async function viewAdminMembers() {
     body: html`${membersTabs("app")}${notFound.length ? html`<div class="card callout"><b>${notFound.length} account${notFound.length === 1 ? " isn't" : "s aren't"} on the County dues list${dues.pay_period ? ` (pay period ${fmtDay(dues.pay_period)})` : ""}</b><div class="small" style="margin-top:4px">They can sign in, but can't vote or be nominated. Tap a name: if they are a member in good standing (for example, the name is spelled differently on the list), set their <b>Membership status</b> to <b>Keep</b> on their page.</div></div>` : ""}
       <input id="q" type="search" placeholder="Search name, email, badge, job…" value="${memberQuery}">
       ${jobFilters()}
-      <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">Invite someone</a></div>
+      <div class="btn-row" style="margin-top:10px"><a class="btn btn-primary" href="#/admin/invites">Invite someone</a><a class="btn btn-ghost" href="#/admin/add">Add a member</a></div>
       <p class="small muted" style="margin:10px 2px"><b>Member</b>: reads, votes and posts. <b>Board</b>: trustees; board tools, IA cases and Board chat. <b>Executive board</b>: President, Vice President, Secretary and Treasurer; also sees executive-only IA cases and messages. <b>Admin</b>: everything, including votes, invites and approvals. An admin who holds a board seat also gets that seat's access.</p>
       <div class="card list">${list.map(m => html`<a class="item" href="#/admin/member/${m.id}"><div class="grow"><b>${m.full_name}</b>${m.preferred_name ? html` <span class="muted">(${m.preferred_name})</span>` : ""}
         <div class="small muted"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""}${m.job ? " · " + m.job : ""} · ${m.email || ""}${m.badge_number ? " · #" + m.badge_number : ""}</div>${m.seniority_check === "differs" ? html`<span class="badge b-pending">Seniority date differs from list</span>` : ""}${m.active && duesOf(m)?.status === "not_found" ? html` <span class="badge b-rejected">Not on dues list</span>` : ""}</div><div class="badge-stack"><span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Disabled"}</span><span class="badge ${m.role === "member" ? "b-closed" : "b-gold"}">${roleLabel(m.role)}</span></div></a>`)}
@@ -4283,6 +4291,55 @@ async function viewAdminMembers() {
 }
 
 // One page with everything about a member: contact details, account and account fixes.
+// Create an account for someone. They set their own password from an emailed link.
+const ADD_ASK = {
+  has_account: "Someone with this name already has an account.",
+  email_differs: "The union has a different email on file for this name. Call or text them to make sure this one is theirs.",
+  quit: "This person was marked as having quit the union.",
+  retired: "This person was marked as retired."
+};
+async function viewAddMember() {
+  if (!isBoard()) return { title: "Add a member", back: true, body: html`<div class="err">Board members only.</div>` };
+  const req = html`<span class="req">(required)</span>`, opt = html`<span class="muted">(optional)</span>`;
+  return {
+    title: "Add a member", back: true,
+    body: html`<div class="card"><p class="small muted" style="margin-top:0">This creates their account now. They get an email with a link to choose their own password, then they add their date of birth and they're in.</p>
+      <form id="amf"><label for="amn">First and last name ${req}</label><input id="amn" required maxlength="120" autocomplete="off" placeholder="As it appears on their paystub">
+        <label for="amp">Goes by ${opt}</label><input id="amp" maxlength="60" autocomplete="off">
+        <label for="ame">Personal email ${req}</label><input id="ame" type="email" required maxlength="254" autocomplete="off" placeholder="name@example.com"><div class="hint">Check it carefully. Their sign-in link goes here.</div>
+        <label for="amt">Mobile phone ${req}</label><input id="amt" type="tel" required maxlength="30" autocomplete="off" placeholder="616-555-0100">
+        <label for="amb">Badge number ${opt}</label><input id="amb" maxlength="20" autocomplete="off">
+        <label for="amj">Job ${opt}</label>${jobSelect("amj", "")}
+        <label for="ams">Seniority date ${opt}</label><input id="ams" type="date" min="1960-01-01">
+        ${isAdmin() ? html`<label class="check" style="align-items:flex-start"><input type="checkbox" id="amk" style="flex:none"><span>Count as a member in good standing<br><span class="small muted">Lets them vote and be nominated even if they aren't on the dues list yet, like a new hire.</span></span></label>`
+          : html`<p class="hint">If they aren't on the dues list yet, they can join and read everything. An administrator decides if they can vote.</p>`}
+        <div id="msg"></div><button class="btn btn-primary btn-block" style="margin-top:14px">Create account & email them</button></form></div>
+      <p class="center small">Don't have their email? <a href="#/admin/invites">Send an invite link by text</a></p>`,
+    mount(root) {
+      $("#amf", root).onsubmit = async e => {
+        e.preventDefault(); const btn = e.submitter || $("#amf .btn-primary", root); $("#msg", root).innerHTML = "";
+        const person = { name: $("#amn").value.trim(), preferred: $("#amp").value.trim(), email: $("#ame").value.trim(), phone: $("#amt").value.trim(), badge: $("#amb").value.trim(), job: $("#amj").value, seniority: $("#ams").value, standing: !!$("#amk")?.checked };
+        let r;
+        try {
+          r = await busy(btn, () => api.admin.addMember(person));
+          if (r.ask) {
+            if (!await confirmBox(`Check before adding ${person.name}`, r.ask.map(k => ADD_ASK[k] || "").filter(Boolean).join(" "), "Add them anyway")) return;
+            r = await busy(btn, () => api.admin.addMember({ ...person, confirm: true }));
+          }
+        } catch (err) { $("#msg", root).innerHTML = rend(html`<div class="err">${err.message}</div>`); return; }
+        if (r.ask) return;
+        api.push.notify("member_added", r.id).catch(() => {});
+        S.names.set(r.id, r.name);
+        modal(html`<h2>${r.name} was added</h2>
+          <p>${r.emailed ? html`We emailed <b>${person.email}</b> a link to set their password. It works for 24 hours. Ask them to check spam if they don't see it.` : html`<b>The email didn't go out.</b> Open their page and tap <b>Send password reset email</b> to try again.`}</p>
+          <p class="small muted">${r.on_list ? "They're on the dues list, so they can vote." : r.standing ? "They aren't on the dues list, but they can vote because you marked them in good standing." : "They aren't on the dues list, so they can't vote until they are, or until an administrator marks them Keep."}${r.seniority === "differs" ? " The seniority date you entered doesn't match the seniority list." : ""}</p>
+          <div class="btn-row"><button class="btn btn-ghost" id="amMore">Add another</button><button class="btn btn-primary" id="amGo">Open their page</button></div>`,
+          (md, close) => { $("#amMore", md).onclick = () => { close(); render(); }; $("#amGo", md).onclick = () => { close(); location.hash = "#/admin/member/" + r.id; }; });
+        $("#amf", root)?.reset();
+      };
+    }
+  };
+}
 async function viewMember(id) {
   if (!isBoard()) return { title: "Member", back: true, body: html`<div class="err">Board members only.</div>` };
   const [members, dues] = await Promise.all([api.admin.members(), isAdmin() ? api.dues.status().catch(() => null) : null]);

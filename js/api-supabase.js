@@ -273,6 +273,16 @@ export const api = {
     async linkCase(caseId, memberId) { check(await sb.rpc("ia_link_member", { p_case: caseId, p_member: memberId })); },
     async signOutMember(id) { return check(await sb.rpc("member_signout", { p_id: id })); },
     async sendReset(email) { check(await sb.auth.resetPasswordForEmail(email.trim(), { redirectTo: location.origin + location.pathname })); },
+    // Creates the account and emails them a link to set their password. Returns { ask: [...] } if something needs confirming.
+    async addMember(person) {
+      const { data, error } = await sb.functions.invoke("notify", { body: { type: "add_member", person } });
+      if (error) {
+        let msg = "The account couldn't be created. Check your signal and try again.";
+        try { const b = await error.context?.json?.(); if (b?.error) msg = b.error; } catch {}
+        throw new Error(friendly(msg));
+      }
+      return data;
+    },
     async invites() { return check(await sb.from("invite_codes").select("*").order("created_at", { ascending: false }).limit(2000)); },
     async createInvites({ count, people, days }) {
       return check(await sb.rpc("create_invites", { p_count: count || 0, p_people: people || [], p_days_valid: days || null }));

@@ -3429,6 +3429,42 @@ end $$;
 revoke all on function public.invite_request_checks() from public, anon;
 grant execute on function public.invite_request_checks() to authenticated;
 
+-- ---------------------------------------------------------------------
+-- 45. ADDING A MEMBER BY HAND
+--     A board member fills in the person's details (Admin → Add a member).
+--     This checks who is asking and the details, then hands the notify
+--     function a short-lived, one-time code to create the account with.
+--     The person sets their own password from an emailed link; nobody on
+--     the board ever sees it. Always joins as a regular member.
+--     Returns {code} when ready, or {ask: [...]} for things to confirm first.
+-- ---------------------------------------------------------------------
+create or replace function public.manual_add_start(p_name text, p_email text, p_phone text, p_badge text default null, p_confirm boolean default false)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_name text := regexp_replace(trim(coalesce(p_name, '')), '\s+', ' ', 'g'); v_email text := lower(trim(coalesce(p_email, '')));
+        v_emp text; v_file text; v_st text; v_ask text[] := '{}'; v_code text;
+begin
+  if not public.is_board() then raise exception 'Only board members can add members.'; end if;
+  if v_name !~ '\S\s+\S' or length(v_name) > 120 then raise exception 'Enter their first and last name.'; end if;
+  if v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' or length(v_email) > 254 then raise exception 'Enter a valid email address.'; end if;
+  if length(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g')) < 10 then raise exception 'Enter their mobile number, with the area code.'; end if;
+  if exists (select 1 from public.profiles where lower(email) = v_email) or exists (select 1 from auth.users where lower(email) = v_email) then
+    raise exception 'Someone already has an account with that email.';
+  end if;
+  v_emp := public.dues_match(v_name);
+  if exists (select 1 from public.profiles p where lower(p.full_name) = lower(v_name) or (v_emp is not null and p.dues_employee_id = v_emp)) then v_ask := v_ask || 'has_account'::text; end if;
+  select r.email into v_file from public.member_roster r where r.employee_id = v_emp and coalesce(trim(r.email), '') <> '' order by r.id limit 1;
+  if v_file is not null and lower(trim(v_file)) <> v_email then v_ask := v_ask || 'email_differs'::text; end if;
+  v_st := public.dues_exception_for(v_name);
+  if v_st in ('quit', 'retired') then v_ask := v_ask || v_st; end if;
+  if cardinality(v_ask) > 0 and not coalesce(p_confirm, false) then return jsonb_build_object('ask', to_jsonb(v_ask)); end if;
+  insert into public.invite_codes(code, full_name, badge_number, role, created_by, expires_at)
+  values (public.random_code(), v_name, left(nullif(trim(p_badge), ''), 20), 'member', auth.uid(), now() + interval '10 minutes') returning code into v_code;
+  perform public.log_action('member.added', jsonb_build_object('member', v_name, 'email', v_email));
+  return jsonb_build_object('code', v_code);
+end $$;
+revoke all on function public.manual_add_start(text, text, text, text, boolean) from public, anon;
+grant execute on function public.manual_add_start(text, text, text, text, boolean) to authenticated;
+
 -- Give every current board member/admin a directory listing they can edit.
 do $$ begin perform public.ensure_board_listing(id) from public.profiles where active and role in ('board','admin'); end $$;
 

@@ -128,7 +128,7 @@ const short = (s: string, n = 140) => (s.length > n ? s.slice(0, n - 1) + "…" 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const { type, id, user: who } = await req.json();
+    const { type, id, user: who, person } = await req.json();
 
     // Someone without an account asked for an invite. The caller isn't signed in, so nothing they send is
     // used: this only runs for a new request that hasn't been announced, and never includes a name.
@@ -173,6 +173,43 @@ Deno.serve(async (req) => {
         lines: ["Email is working", "This is a test from the " + MAIL_NAME + ". If you're reading it, vote emails and voting links will reach members.",
           "If it landed in spam, mark it \"Not spam\" so future emails arrive in the inbox."], foot: "Sent because an administrator tapped Send me a test email." });
       return n ? json({ emailed: n }) : json({ error: "Gmail refused the email. Check the App Password in the function's secrets." }, 502);
+    }
+    if (type === "add_member") {
+      // A board member creates an account for someone. The database checks who is asking and the details, and
+      // supplies a one-time code. The person gets an emailed link to set their own password.
+      if (!isBoard) return json({ error: "Only board members can add members." }, 403);
+      if (!mailer) return json({ error: "Email isn't set up, so they couldn't get their link. Send an invite instead." }, 400);
+      const p = person ?? {};
+      const str = (v: unknown, n: number) => String(v ?? "").trim().slice(0, n);
+      const email = str(p.email, 254).toLowerCase();
+      const { data: start, error: e1 } = await userClient.rpc("manual_add_start", { p_name: str(p.name, 200), p_email: email, p_phone: str(p.phone, 30), p_badge: str(p.badge, 20), p_confirm: p.confirm === true });
+      if (e1) return json({ error: e1.message }, 400);
+      if (start.ask) return json({ ask: start.ask });
+      const { data: made, error: e2 } = await db.auth.admin.createUser({ email, email_confirm: true,
+        user_metadata: { invite_code: start.code, preferred_name: str(p.preferred, 60) || null, phone: str(p.phone, 30),
+          seniority_date: /^\d{4}-\d{2}-\d{2}$/.test(p.seniority ?? "") ? p.seniority : null, job: str(p.job, 40) || null } });
+      if (e2 || !made?.user) {
+        console.error("add_member", e2?.message);
+        await db.from("invite_codes").update({ revoked: true }).eq("code", start.code).is("used_by", null);
+        return json({ error: "The account couldn't be created. Check the details and try again." }, 502);
+      }
+      const newId = made.user.id;
+      const { data: prof } = await db.from("profiles").select("full_name, dues_employee_id, seniority_check").eq("id", newId).single();
+      // Only an administrator can decide someone who isn't on the dues list may vote.
+      let standing = !!prof?.dues_employee_id;
+      if (!standing && isAdmin && p.standing === true) {
+        const { error: e3 } = await userClient.rpc("member_set_status", { p_user: newId, p_roster: null, p_status: "keep", p_note: "Added by hand" });
+        if (e3) console.error("add_member status", e3.message); else standing = true;
+      }
+      const { data: link, error: e4 } = await db.auth.admin.generateLink({ type: "recovery", email, options: { redirectTo: APP_URL + "?welcome=1" } });
+      if (e4) console.error("add_member link", e4.message);
+      const url = link?.properties?.action_link;
+      const emailed = url ? await sendMail([email], { subject: "Finish setting up your " + MAIL_NAME + " account",
+        lines: ["Your account is ready", `${prof?.full_name ?? "Hello"}, ${me.full_name} from the KCSO FOPLC board set up your account in the ${MAIL_NAME}, the union's app.`,
+          "Tap the button to choose your password and sign in. The link works once, for 24 hours.",
+          "If it expires, open the app and tap \"Forgot password?\" to get a new one."],
+        button: { label: "Set my password", url }, foot: "Sent because a board member added you. If you don't know why you got this, reply to this email." }) : 0;
+      return json({ id: newId, name: prof?.full_name, on_list: !!prof?.dues_employee_id, standing, seniority: prof?.seniority_check ?? null, emailed: emailed > 0 });
     }
     if (type === "vote_receipt") {
       // A member just voted in a member vote: confirm it to the email on their account. Never says how they voted.
@@ -261,6 +298,14 @@ Deno.serve(async (req) => {
       if (inv?.created_by) { const { data: p } = await db.from("profiles").select("full_name").eq("id", inv.created_by).maybeSingle(); by = p?.full_name ?? ""; }
       audience = "admins";
       msg = { title: "👋 New member joined", body: `${me.full_name}${me.badge_number ? " (#" + me.badge_number + ")" : ""}${inv && inv.role !== "member" ? " as " + inv.role : ""}${by ? " · invited by " + by : !inv ? " · joined with their employee number" : ""}`, url: "#/admin/members", tag: "join-" + me.id };
+    } else if (type === "member_added") {
+      // Sent by the board member's app right after they add someone by hand.
+      if (!isBoard) return json({ error: "Not allowed" }, 403);
+      const { data: inv } = await db.from("invite_codes").select("used_at").eq("used_by", id).eq("created_by", me.id).maybeSingle();
+      if (!inv?.used_at || !recent(inv.used_at)) return json({ error: "Not found" }, 404);
+      const { data: p } = await db.from("profiles").select("full_name").eq("id", id).single();
+      audience = "admins";
+      msg = { title: "👋 New member added", body: `${p?.full_name ?? "Someone"} · added by ${me.full_name}`, url: "#/admin/member/" + id };
     } else if (type === "announcement") {
       if (!isBoard) return json({ error: "Not allowed" }, 403);
       const { data: a } = await db.from("announcements").select("title, body").eq("id", id).single();
