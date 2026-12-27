@@ -1782,7 +1782,7 @@ async function viewThreads() {
   if (isBoard()) list = threadFilter === "waiting" ? all.filter(t => t.awaiting_board && t.status === "open") : threadFilter === "mine" ? all.filter(t => t.member_id === S.me.id) : threadFilter === "closed" ? all.filter(t => t.status === "closed") : all;
   return {
     body: html`
-${isBoard() ? html`<h1 style="margin:4px 0 10px">Member messages</h1>` : html`<div class="card"><div class="row"><div class="icon-bubble">${I.lock}</div><div class="grow"><b>Private line to the board</b><div class="small muted">Ask a question or raise a concern. Send it to the whole board, the executive board, or one board member by name. Other members can't see your messages.</div></div></div>
+${isBoard() ? html`<h1 style="margin:4px 0 10px">Messages</h1>` : html`<div class="card"><div class="row"><div class="icon-bubble">${I.lock}</div><div class="grow"><b>Private line to the board</b><div class="small muted">Ask a question or raise a concern. Send it to the whole board, the executive board, or one board member by name. Other members can't see your messages.</div></div></div>
       <button class="btn btn-primary btn-block" style="margin-top:12px" id="newT">+ New message to the board</button></div>
       <a class="card tap row" href="#/inbox" style="gap:10px"><span style="font-size:1.3rem">✉️</span><div class="grow"><b>Messages from the board</b><div class="small muted">Messages a board member sent you directly</div></div>${I.chev}</a>`}
       ${isBoard() ? html`<div class="seg">${[["waiting", "Needs reply"], ["all", "All"], ["mine", "My own"], ["closed", "Closed"]].map(([k, l]) => html`<button data-f="${k}" class="${threadFilter === k ? "on" : ""}">${l}</button>`)}</div>` : html`<div class="section-title"><h2>Your conversations</h2></div>`}
@@ -3004,16 +3004,32 @@ function sendMemberInvite(r, code) {
     $("#cpy", m).onclick = async () => { await navigator.clipboard.writeText(inviteMessage(i)); toast("Copied"); };
   });
 }
+// What the union's lists say about someone who asked to join: [badge style, label, what to do].
+const REQ_CHECK = {
+  on_list: ["b-open", "On the dues list", "A current member has this name."],
+  has_account: ["b-rejected", "Already has an account", "Someone with this name or email already joined. Contact them before approving a second account."],
+  keep: ["b-open", "Kept as a member", "Not paying dues, but an administrator marked them as a member."],
+  quit: ["b-rejected", "Marked Quit", "An administrator marked this person as having quit the union."],
+  retired: ["b-pending", "Marked Retired", "An administrator marked this person as retired."],
+  not_found: ["b-pending", "Not on the dues list", "They may be new, or go by another name. Confirm with them first. They can't vote until they're on the list."],
+};
+function requestCheck(c) {
+  const x = REQ_CHECK[c?.status];
+  if (!x) return html`<div class="req-check small muted">The dues list couldn't be checked. Confirm they're a member yourself.</div>`;
+  return html`<div class="req-check"><span class="badge ${x[0]}">${x[1]}</span><div class="small muted">${x[2]}${c.email_matches === true ? " Their email matches the one on file." : c.email_matches === false ? html` <b>Their email is different from the one on file.</b> Call or text them to make sure it's really them.` : ""}</div></div>`;
+}
 async function viewInviteRequests() {
   if (!isBoard()) return { title: "Invite requests", back: true, body: html`<div class="err">Board members only.</div>` };
-  const list = await api.inviteRequests.list();
+  const [list, checks] = await Promise.all([api.inviteRequests.list(), api.inviteRequests.checks().catch(() => [])]);
+  const checkOf = new Map(checks.map(c => [c.id, c]));
   const pend = list.filter(r => r.status === "pending"), done = list.filter(r => r.status !== "pending").slice(0, 30);
   return {
     title: "Invite requests", back: true,
-    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Check they're a KCSO FOPLC member before approving. Approving creates a one-time member code for you to text or email.</p>
+    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Each one is checked against the union's dues list by name, so make sure it's really them before approving. Approving creates a one-time member code for you to text or email.</p>
       ${pend.length ? pend.map(r => html`<div class="card"><b>${r.full_name}</b>${r.badge_number ? html` <span class="muted">#${r.badge_number}</span>` : ""}
         <div class="small muted">${r.email}${r.phone ? " · " + r.phone : ""} · ${ago(r.created_at)}</div>${r.note ? html`<div class="small" style="margin-top:4px">${r.note}</div>` : ""}
         <div class="small muted" style="margin-top:4px">${r.referred_by ? html`Came from <b>${nameOf(r.referred_by)}</b>'s QR code or link` : "Came from the poster or sign-in page"}</div>
+        ${requestCheck(checkOf.get(r.id))}
         <div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-danger" data-no="${r.id}">Decline</button><button class="btn btn-sm btn-primary" data-ok="${r.id}">${I.check} Approve & send code</button></div></div>`)
         : html`<div class="empty">${I.check} No requests waiting.</div>`}
       ${done.length ? html`<div class="section-title"><h2>Handled</h2></div><div class="card"><table class="simple">${done.map(r => html`<tr><td>${r.full_name}<div class="small muted">${r.email}</div></td><td class="small">${r.status === "approved" ? "Approved" : "Declined"}<div class="muted">${r.handled_at ? ago(r.handled_at) : ""}</div></td></tr>`)}</table></div>` : ""}`,
@@ -3236,15 +3252,15 @@ async function viewCase(id) {
       <div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("member_phone", c.member_phone ? html`<a href="${telHref(c.member_phone)}">${c.member_phone}</a> · <a href="${smsHref(c.member_phone)}">Text</a>` : "")}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
       <div class="section-title"><h2>Narrative</h2></div><div class="card"><div class="body">${c.narrative ? text(c.narrative) : html`<span class="muted">None written yet.</span>`}</div></div>
       ${c.grievance_filed ? html`<div class="section-title"><h2>Grievance / appeal</h2></div><div class="card"><table class="simple">${row("grievance_number", c.grievance_number)}${row("grievance_outcome", c.grievance_outcome || "Pending")}</table></div>` : ""}
-      ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change this case.</p>`}
+      ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. Any board member can add notes and files.</p>`}
       <div class="section-title"><h2>Notes</h2><span class="small muted">${d.notes.length}</span></div>
       ${d.notes.map(n => html`<div class="card"><div class="meta"><b>${nameOf(n.author_id)}</b><span>·</span><span>${fmtDate(n.created_at)}</span></div><div class="body">${text(n.body)}</div></div>`)}
-      ${can ? html`<form class="card" id="nf"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
+      ${isBoard() ? html`<form class="card" id="nf"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
         <button class="btn btn-primary btn-block" style="margin-top:8px">Add note</button></form>` : d.notes.length ? "" : html`<div class="empty small">No notes.</div>`}
       <div class="section-title"><h2>Files</h2><span class="small muted">${d.files.length}</span></div>
       ${d.files.length ? html`<div class="card list">${d.files.map(f => html`<div class="item"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.name}</b><div class="small muted">${kb(f.size)} · ${nameOf(f.uploaded_by)} · ${ago(f.created_at)}</div></div>
           <button class="btn btn-sm btn-ghost" data-open="${f.id}">Open</button>${can ? html` <button class="btn btn-sm btn-danger" data-rm="${f.id}">Remove</button>` : ""}</div>`)}</div>` : html`<div class="empty small">No files attached.</div>`}
-      ${can ? html`<label class="btn btn-ghost btn-block" style="margin-top:8px">${I.download} Attach a file (up to 50 MB)<input type="file" id="cfile" multiple hidden></label>
+      ${isBoard() ? html`<label class="btn btn-ghost btn-block" style="margin-top:8px">${I.download} Attach a file (up to 50 MB)<input type="file" id="cfile" multiple hidden></label>
         <p class="hint">IA notices, letters, PDFs, photos or recordings. Files are stored privately; only board members can open them.</p>` : ""}
       <details class="card" style="margin-top:16px"><summary><b>History</b> <span class="small muted">(${d.history.length} changes)</span></summary>
         <table class="simple" style="margin-top:8px">${d.history.map(h => html`<tr><td class="small nowrap">${fmtDate(h.at)}</td><td class="small"><b>${nameOf(h.actor_id)}</b>: ${histText(h)}
@@ -3847,6 +3863,7 @@ async function viewAdmin() {
     ...members.map(m => ({ name: m.full_name, sub: [m.preferred_name ? "Goes by " + m.preferred_name : "", typeLabel(m), m.job, m.active ? "" : "Turned off", m.badge_number ? "#" + m.badge_number : ""].filter(Boolean).join(" · "),
       href: "#/admin/member/" + m.id, find: [m.full_name, m.preferred_name, m.email, m.badge_number, m.job].join(" ") })),
     ...roster.filter(r => !r.joined_id).map(r => ({ name: r.full_name, sub: "Hasn't joined the app yet" + (r.job ? " · " + r.job : r.unit ? " · " + r.unit : ""), href: "#/admin/person/" + r.id, find: [r.full_name, r.email, r.unit, r.job].join(" ") })),
+    ...reqs.filter(r => r.status === "pending").map(r => ({ name: r.full_name, sub: "Asked to join " + ago(r.created_at) + (r.badge_number ? " · #" + r.badge_number : ""), href: "#/admin/requests", find: [r.full_name, r.email, r.badge_number].join(" ") })),
     ...invited.map(i => ({ name: i.full_name, sub: "Invited " + fmtDay(i.created_at) + ", hasn't joined yet" + (i.badge_number ? " · #" + i.badge_number : ""), href: "#/admin/invites", find: [i.full_name, i.email, i.badge_number].join(" ") })),
   ].sort((a, b) => a.name.localeCompare(b.name));
   const big = (href, label, sub, n = 0) => html`<a class="big-btn" href="${href}"><b>${label}${n ? html` <span class="badge b-rejected">${n}</span>` : ""}</b><span>${sub}</span></a>`;
@@ -3858,7 +3875,7 @@ async function viewAdmin() {
       <div class="card"><h2 style="margin-top:0">Find a member</h2>
         <input id="fm" type="search" placeholder="Type a name, badge or email" autocomplete="off" aria-label="Find a member">
         <div id="fmr" class="list" style="margin-top:6px"></div>
-        <p class="small muted" id="fmh" style="margin:8px 0 0">${A ? "Finds everyone in the union, including members who haven't joined the app and people who were invited." : "Finds everyone who has joined the app, and people who were invited."} Tap a name to see their page.</p></div>
+        <p class="small muted" id="fmh" style="margin:8px 0 0">${A ? "Finds everyone in the union, including members who haven't joined the app and people who were invited or asked to join." : "Finds everyone who has joined the app, and people who were invited or asked to join."} Tap a name to see their page.</p></div>
       <div class="big-btns">
         ${big("#/admin/members", "Members", "Everyone, and their account")}
         ${big("#/admin/invites", "Invites", "Invite someone or answer requests", reqWait)}
@@ -3866,7 +3883,7 @@ async function viewAdmin() {
         ${A ? big("#/admin/moderation", "Posts", "Approve Message Board posts", pending.length) : ""}
       </div>
       ${A ? html`<a class="card tap row" href="#/admin/setup" style="gap:12px"><div class="grow"><b>Setup</b><div class="small muted">Documents, email, dues loading, notifications and the audit log. Administrators only.</div></div>${I.chev}</a>` : ""}
-      <p class="small muted">Announcements are posted from the Home tab. Member messages to the board are in the Ask Board tab.</p>`,
+      <p class="small muted">Post announcements from the Home tab. Messages from members are under Messages on Home.</p>`,
     mount(root) {
       const box = $("#fmr", root);
       $("#fm", root).oninput = e => {
@@ -4292,7 +4309,7 @@ async function viewMember(id) {
             <div class="card list" style="margin:0">
               ${m.email ? html`<button type="button" class="item" id="mrs"><div class="grow"><b>Send password reset email</b><div class="small muted">They get a link to set a new password</div></div></button>` : ""}
               <button type="button" class="item" id="mso"><div class="grow"><b>Sign out everywhere</b><div class="small muted">Ends their sessions on every device</div></div></button>
-              <button type="button" class="item" id="mdel"><div class="grow"><b style="color:var(--danger,#b42318)">Delete member</b><div class="small muted">Permanently remove this account</div></div></button>
+              ${isAdmin() ? html`<button type="button" class="item" id="mdel"><div class="grow"><b style="color:var(--danger,#b42318)">Delete member</b><div class="small muted">Permanently remove this account</div></div></button>` : ""}
             </div>` : m.id !== S.me.id ? html`<p class="hint" style="margin-top:12px">Only an administrator can change board members and administrators.</p>` : ""}
           ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>IA cases</h2><span class="small muted">Admins only</span></div><div id="mcases"><div class="small muted">Loading…</div></div>` : ""}</div>`,
     mount(md) {

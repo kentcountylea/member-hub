@@ -422,6 +422,7 @@ export const api = {
     async myRef() { return check(await sb.rpc("my_referral_code")); },
     async stats() { return check(await sb.rpc("referral_stats")); },
     async list() { return check(await sb.from("invite_requests").select("*").order("created_at", { ascending: false }).limit(200)); },
+    async checks() { return check(await sb.rpc("invite_request_checks")); },
     async handle(id, approve) { return check(await sb.rpc("handle_invite_request", { p_id: id, p_approve: approve })); }
   },
 

@@ -222,7 +222,7 @@ Members are told in **More → How voting & privacy work** that sign-ins, device
 Admins: **Admin panel → Members & roles**. Board members: **More → Members & invite codes**. Tap the person. Board members can act on regular members only; admins on anyone but themselves.
 - **Send password reset email** sends them a link to set a new password (for a member who's locked out or forgot it). Members can also tap **Forgot password?** on the sign-in screen.
 - **Uncheck Active member** (admins only) to block them right away and sign them out of every device. Use this if they might come back; you can turn them on again later.
-- **Delete member** (type DELETE to confirm) permanently removes their login, profile, private board messages and Message Board posts. Ballots they cast stay counted; the voter list shows "Former member". Their email is freed for a future invite.
+- **Delete member** (admins only; type DELETE to confirm) permanently removes their login, profile, private board messages and Message Board posts. Ballots they cast stay counted; the voter list shows "Former member". Their email is freed for a future invite.
 - **Sign out everywhere** ends their sessions without blocking them, for example after a lost phone.
 
 ### Home screen, Events & Peer Support

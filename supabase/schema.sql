@@ -1154,11 +1154,10 @@ create or replace function public.delete_member(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
 declare old public.profiles%rowtype;
 begin
-  if not public.is_board() then raise exception 'Only board members can delete members.'; end if;
+  if not public.is_admin() then raise exception 'Only an administrator can delete members.'; end if;
   if p_id = auth.uid() then raise exception 'You can''t delete your own account.'; end if;
   select * into old from public.profiles where id = p_id;
   if not found then raise exception 'Member not found.'; end if;
-  if not public.is_admin() and old.role <> 'member' then raise exception 'Only an administrator can delete a board member or administrator.'; end if;
   if old.role = 'admin' and old.active and (select count(*) from public.profiles where role = 'admin' and active) <= 1 then
     raise exception 'You cannot delete the last administrator.';
   end if;
@@ -1381,12 +1380,14 @@ create policy "ia delete" on public.ia_cases for delete using (public.can_see_ca
 drop policy if exists "ia notes read" on public.ia_notes;
 drop policy if exists "ia notes add"  on public.ia_notes;
 create policy "ia notes read" on public.ia_notes for select using (public.can_see_case(case_id));
-create policy "ia notes add"  on public.ia_notes for insert with check (public.can_edit_case(case_id) and author_id = auth.uid());
+-- Any board member who can see a case can add notes and files (someone may fill in for the Union Rep).
+-- Changing the case itself, or removing a file, is still the Union Rep or an administrator.
+create policy "ia notes add"  on public.ia_notes for insert with check (public.can_see_case(case_id) and author_id = auth.uid());
 drop policy if exists "ia files read"   on public.ia_files;
 drop policy if exists "ia files add"    on public.ia_files;
 drop policy if exists "ia files remove" on public.ia_files;
 create policy "ia files read"   on public.ia_files for select using (public.can_see_case(case_id));
-create policy "ia files add"    on public.ia_files for insert with check (public.can_edit_case(case_id) and uploaded_by = auth.uid());
+create policy "ia files add"    on public.ia_files for insert with check (public.can_see_case(case_id) and uploaded_by = auth.uid());
 create policy "ia files remove" on public.ia_files for delete using (public.can_edit_case(case_id));
 drop policy if exists "ia history read" on public.ia_history;
 create policy "ia history read" on public.ia_history for select using (public.can_see_case(case_id));
@@ -1399,7 +1400,7 @@ drop policy if exists "ia storage add"    on storage.objects;
 drop policy if exists "ia storage remove" on storage.objects;
 create policy "ia storage read"   on storage.objects for select using (bucket_id = 'discipline' and public.can_see_case(public.try_uuid(split_part(name, '/', 1))));
 create policy "ia storage add"    on storage.objects for insert with check (bucket_id = 'discipline'
-  and public.can_edit_case(public.try_uuid(split_part(name, '/', 1))));
+  and public.can_see_case(public.try_uuid(split_part(name, '/', 1))));
 create policy "ia storage remove" on storage.objects for delete using (bucket_id = 'discipline'
   and public.can_edit_case(public.try_uuid(split_part(name, '/', 1))));
 
@@ -3330,7 +3331,7 @@ Your **Board only** section sits under the member news on Home. Check it every t
 - **Needs a response** lists member messages waiting on the board, invite requests, IA interviews that need a Union Rep, bargaining suggestions to review and board votes you haven't voted on.
 
 ## 2. Answer member messages
-1. Tap **Member messages** on Home.
+1. Tap **Messages** on Home.
 2. Open a message marked **Needs reply**, type your answer and tap **Send**. The member gets a notification.
 
 ## 3. Talk with the board
@@ -3346,12 +3347,12 @@ Your **Board only** section sits under the member news on Home. Check it every t
 ## 5. IA cases and Union Rep coverage
 1. **Discipline → + New IA case**. Enter the member, IA number, date and time of the interview and the nature.
 2. **Union Rep** starts as you. To get someone else to cover, use **Ask board members to cover** and pick specific board members or the whole board. The first one to tap **I can cover** becomes the Union Rep.
-3. After the interview, open the case and add notes, the outcome and any files. Every change is kept in the case history.
+3. After the interview, open the case and add notes, the outcome and any files. Any board member who can see the case can add notes and files; only the Union Rep or an admin changes the case itself. Every change is kept in the case history.
 
 ## 6. Invite new members
 1. **Invites & Requests → 💬 Send invite link**. Enter their name, then tap **Create & send link**.
 2. Tap **💬 Text the invite**, **✉️ Email the invite** or **Show QR code**. Scanning the code opens **Join the FOPLC** on their phone; they tap **Confirm** and fill in their details. No code to type.
-3. **Invite requests** from coworkers who asked to join show up at the top of the same page. Approve or decline each one.
+3. **Invite requests** from coworkers who asked to join show up at the top of the same page. Each one shows whether the name is on the union's dues list. Approve or decline each one.
 
 ## 7. Post news and events
 - **Announcements:** Home → **Announcements → + New**. Leave **Send a push notification** checked to alert everyone's phone.
@@ -3372,7 +3373,7 @@ on conflict (slug) do nothing;
 insert into public.guides(slug, title, summary, icon, body, sort_order, audience, updated_by)
 values ('exec-board-guide', 'Executive board only', 'Private tools for the four officers.', '🔐', $bq$> Only the President, Vice President, Secretary and Treasurer can see this guide. Executive board items show in purple, and the rest of the board doesn't see them.
 
-## Member messages
+## Messages from members
 Members can send a message to the **Executive board** instead of the whole board. Those messages appear only for the four officers, in purple.
 
 ## Board chat
@@ -3387,6 +3388,46 @@ When you start a board vote, you can pick **Executive board only** so only the f
 ## Keep it private
 Don't discuss executive board items with the rest of the board, and don't screenshot or forward them.$bq$, 1, 'exec', null)
 on conflict (slug) do nothing;
+
+-- Bring guides saved earlier up to date (only this wording; the board's own edits stay).
+update public.guides set body = replace(body, '1. Tap **Member messages** on Home.', '1. Tap **Messages** on Home.')
+ where slug = 'board-quick-start' and body like '%1. Tap **Member messages** on Home.%';
+update public.guides set body = replace(body, 'show up at the top of the same page. Approve or decline each one.', 'show up at the top of the same page. Each one shows whether the name is on the union''s dues list. Approve or decline each one.')
+ where slug = 'board-quick-start' and body like '%show up at the top of the same page. Approve or decline each one.%';
+update public.guides set body = replace(body, 'add notes, the outcome and any files. Every change', 'add notes, the outcome and any files. Any board member who can see the case can add notes and files; only the Union Rep or an admin changes the case itself. Every change')
+ where slug = 'board-quick-start' and body like '%add notes, the outcome and any files. Every change%';
+update public.guides set body = replace(body, E'## Member messages\nMembers can send', E'## Messages from members\nMembers can send')
+ where slug = 'exec-board-guide' and body like E'%## Member messages\nMembers can send%';
+
+-- ---------------------------------------------------------------------
+-- 44. CHECKING A JOIN REQUEST AGAINST THE DUES LIST
+--     Board members can't open the dues or contact lists. For each request
+--     that's waiting they only see whether the name is on the dues list,
+--     already has an account, or was marked Quit or Retired, and whether the
+--     email is the one on file. Never the employee number or that email.
+-- ---------------------------------------------------------------------
+create or replace function public.invite_request_checks()
+returns table (id uuid, status text, email_matches boolean)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  return query
+  select r.id,
+         case when lower(trim(r.email)) in (select lower(p.email) from public.profiles p) or e.has_account then 'has_account'
+              when e.emp is not null then 'on_list'
+              when x.st in ('keep', 'quit', 'retired') then x.st
+              when not exists (select 1 from public.dues_list) then 'no_list'
+              else 'not_found' end,
+         case when e.emp is null or m.email is null then null else lower(trim(m.email)) = lower(trim(r.email)) end
+    from public.invite_requests r
+    cross join lateral (select public.dues_match(r.full_name) v) d
+    cross join lateral (select d.v emp, exists (select 1 from public.profiles p where p.dues_employee_id = d.v) has_account) e
+    left join lateral (select t.email from public.member_roster t where t.employee_id = e.emp and coalesce(trim(t.email), '') <> '' order by t.id limit 1) m on true
+    cross join lateral (select public.dues_exception_for(r.full_name) st) x
+   where r.status = 'pending';
+end $$;
+revoke all on function public.invite_request_checks() from public, anon;
+grant execute on function public.invite_request_checks() to authenticated;
 
 -- Give every current board member/admin a directory listing they can edit.
 do $$ begin perform public.ensure_board_listing(id) from public.profiles where active and role in ('board','admin'); end $$;

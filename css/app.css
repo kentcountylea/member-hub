@@ -136,7 +136,7 @@ textarea { min-height: 120px; resize: vertical; }
 .tabbar a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--muted); text-decoration: none; font-size: .7rem; font-weight: 600; position: relative; }
 .tabbar a.active { color: var(--navy); }
 @media (prefers-color-scheme: dark) { .tabbar a.active { color: var(--gold); } }
-.tabbar a .pip { position: absolute; top: 8px; left: calc(50% + 8px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--red); color: #fff; font-size: .65rem; display: grid; place-items: center; }
+.tabbar a .pip { position: absolute; top: 8px; left: calc(50% + 8px); right: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--red); color: #fff; font-size: .65rem; display: grid; place-items: center; }
 
 /* ---------- Auth screens ---------- */
 .auth { min-height: 100vh; display: flex; flex-direction: column; background: radial-gradient(1200px 600px at 50% -10%, var(--navy-3), var(--navy) 60%); color: #fff; padding: calc(var(--safe-t) + 32px) 20px 32px; }
@@ -664,3 +664,5 @@ input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-
 .seg a.seg-link { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 8px 14px; border-radius: 999px; font-weight: 600; font-size: .85rem; white-space: nowrap; text-decoration: none; }
 .seg a.seg-link.on { background: var(--navy); color: #fff; border-color: var(--navy); }
 @media (prefers-color-scheme: dark) { .big-btn b { color: var(--gold); } .seg a.seg-link.on { background: var(--gold); color: #0b2545; border-color: var(--gold); } }
+
+.req-check { display: grid; gap: 4px; justify-items: start; margin-top: 10px; }
