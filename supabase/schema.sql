@@ -4091,7 +4091,7 @@ begin
     from public.dues_list d
    where not exists (select 1 from public.member_roster r where r.employee_id = d.employee_id);
   get diagnostics added = row_count;
-  update public.member_roster set job = 'Dispatch' where job is null and unit = 'Dispatch';
+  perform public.dues_fill_jobs();
   return jsonb_build_object(
     'dues', (select count(*) from public.dues_list),
     'pay_period', (select max(pay_period) from public.dues_list),
@@ -4680,7 +4680,10 @@ revoke all on function public.election_link_new_member(uuid) from public, anon, 
 -- 42. JOB TITLE: Road Patrol, Dispatch or Sergeant
 --     Members pick their own (Profile, or when they sign up). Administrators
 --     set anyone's, including people on the roster who haven't joined yet;
---     it carries over when they join. Dispatch on the dues list fills in Dispatch.
+--     it carries over when they join. Blank jobs are filled in from the dues list:
+--     the Dispatch plan (ECECO, $27.00) is Dispatch; the law enforcement plan
+--     (EKLEA, $29.50) is Sergeant if they're on the Sergeant seniority list, else
+--     Road Patrol. The plan is used, not the amount, so a dues change can't break it.
 -- ---------------------------------------------------------------------
 alter table public.member_roster add column if not exists job text;
 alter table public.member_roster drop constraint if exists member_roster_job_check;
@@ -4716,7 +4719,25 @@ end $$;
 revoke all on function public.roster_set_job(bigint, text) from public, anon;
 grant execute on function public.roster_set_job(bigint, text) to authenticated;
 
--- On sign-up: the job they picked, else the one on their roster row, else Dispatch from the dues list.
+-- Fills in blank jobs only. A job someone picked, or an administrator set, is never changed.
+create or replace function public.dues_fill_jobs() returns void
+language plpgsql security definer set search_path = public as $$
+declare v_sgt text[];
+begin
+  if not exists (select 1 from public.member_roster where job is null and employee_id is not null)
+     and not exists (select 1 from public.profiles where job is null and dues_employee_id is not null) then return; end if;
+  select coalesce(array_agg(x.emp) filter (where x.emp is not null), '{}') into v_sgt
+    from (select public.dues_match(first_name || ' ' || array_to_string(last_names, ' ')) emp from public.seniority_list where list_name = 'Sergeant') x;
+  update public.member_roster r set job = case when d.unit = 'Dispatch' then 'Dispatch' when d.employee_id = any(v_sgt) then 'Sergeant' else 'Road Patrol' end
+    from public.dues_list d where d.employee_id = r.employee_id and r.job is null;
+  -- Accounts: their roster row's job first, since an administrator may have set it.
+  update public.profiles p set job = coalesce((select r.job from public.member_roster r where r.employee_id = d.employee_id and r.job is not null order by r.id limit 1),
+         case when d.unit = 'Dispatch' then 'Dispatch' when d.employee_id = any(v_sgt) then 'Sergeant' else 'Road Patrol' end)
+    from public.dues_list d where d.employee_id = p.dues_employee_id and p.job is null;
+end $$;
+revoke all on function public.dues_fill_jobs() from public, anon, authenticated;
+
+-- On sign-up: the job they picked, else the one on their roster row (filled in from the dues list).
 -- Runs after handle_new_user (triggers fire in name order).
 create or replace function public.set_job_on_signup() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -4726,9 +4747,9 @@ begin
   update public.profiles p set job = coalesce(v_job,
       (select r.job from public.member_roster r
         where r.job is not null and ((p.dues_employee_id is not null and r.employee_id = p.dues_employee_id) or (r.email is not null and lower(r.email) = lower(p.email)))
-        order by r.id limit 1),
-      (select 'Dispatch' from public.dues_list d where d.employee_id = p.dues_employee_id and d.unit = 'Dispatch' limit 1))
+        order by r.id limit 1))
    where p.id = new.id and p.job is null;
+  if exists (select 1 from public.profiles where id = new.id and job is null and dues_employee_id is not null) then perform public.dues_fill_jobs(); end if;
   return new;
 exception when others then return new;   -- never block a sign-up over a job title
 end $$;
@@ -4737,10 +4758,7 @@ drop trigger if exists zz_set_job_on_signup on auth.users;
 create trigger zz_set_job_on_signup after insert on auth.users
   for each row execute function public.set_job_on_signup();
 
--- Dispatch on the dues list starts as Dispatch (anyone can change it).
-update public.member_roster set job = 'Dispatch' where job is null and unit = 'Dispatch';
-update public.profiles p set job = 'Dispatch'
- where p.job is null and exists (select 1 from public.dues_list d where d.employee_id = p.dues_employee_id and d.unit = 'Dispatch');
+do $$ begin perform public.dues_fill_jobs(); end $$;
 
 -- ---------------------------------------------------------------------
 -- 43. MEMBERSHIP STATUS: Keep, Quit, Retired or Unknown, set on a person's page
