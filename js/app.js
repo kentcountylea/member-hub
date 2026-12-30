@@ -310,7 +310,7 @@ const ROUTES = [
   [/^#\/ask(\/.*)?$/, () => { location.replace("#/docs"); return { title: "", body: "" }; }], [/^#\/admin\/ask$/, () => viewAskSetup()],
   [/^#\/board$/, () => viewThreads()], [/^#\/board\/(.+)$/, m => viewThread(m[1])],
   [/^#\/community$/, () => viewCommunity()], [/^#\/community\/(.+)$/, m => viewPost(m[1])],
-  [/^#\/more$/, () => viewMore()], [/^#\/card$/, () => viewCard()], [/^#\/docs$/, () => viewDocs()], [/^#\/directory$/, () => viewDirectory()],
+  [/^#\/more$/, () => viewMore()], [/^#\/card$/, () => viewCard()], [/^#\/docs$/, () => viewDocs()], [/^#\/forms$/, () => viewBoardForms()], [/^#\/directory$/, () => viewDirectory()],
   [/^#\/notifications$/, () => viewNotifications()], [/^#\/about$/, () => viewAbout()], [/^#\/share$/, () => viewShare()], [/^#\/qr$/, () => viewQrFull()], [/^#\/profile$/, () => viewProfile()], [/^#\/install$/, () => viewInstall()],
   [/^#\/admin$/, () => viewAdmin()], [/^#\/admin\/members$/, () => viewAdminMembers()], [/^#\/admin\/setup$/, () => viewAdminSetup()], [/^#\/admin\/member\/([\w-]+)$/, m => viewMember(m[1])], [/^#\/admin\/person\/(\d+)$/, m => viewRosterPerson(m[1])], [/^#\/admin\/alerts$/, () => viewAlerts()], [/^#\/admin\/referrals$/, () => viewReferrals()], [/^#\/admin\/roster$/, () => viewRoster()], [/^#\/setup$/, () => viewSetup()], [/^#\/bvotes$/, () => viewBoardVotes()], [/^#\/bvotes\/new$/, () => viewBoardVoteNew()], [/^#\/bvotes\/([\w-]+)$/, m => viewBoardVote(m[1])], [/^#\/decisions$/, () => viewDecisions()], [/^#\/admin\/invites$/, () => viewAdminInvites()],
   [/^#\/admin\/moderation$/, () => viewModeration()], [/^#\/admin\/audit$/, () => viewAudit()], [/^#\/admin\/push$/, () => viewPushSetup()],
@@ -788,6 +788,7 @@ async function viewHome() {
           ${tileBtn("#/boardchat", I.chat, "Board chat", S.counts.bchat || chatNew)}
           ${tileBtn("#/bvotes", I.vote, "Board votes", bvToVote.length)}
           ${tileBtn("#/discipline", I.lock, "Discipline")}
+          ${tileBtn("#/forms", I.doc, "Board forms")}
           ${tileBtn("#/admin", I.gear, "Admin", reqWaiting.length + (isAdmin() ? pending.length : 0))}
         </div>
       </section>` : ""}
@@ -2080,6 +2081,72 @@ async function viewDocs() {
         }));
     }
   };
+}
+
+// ---------- Board forms: blank forms to fill in, download or print (board members and admins) ----------
+const fileExt = path => (path.match(/\.(\w+)$/)?.[1] || "").toLowerCase();
+const editLabel = path => ({ doc: "Word", docx: "Word", xls: "Excel", xlsx: "Excel" }[fileExt(path)] || "Editable");
+async function viewBoardForms() {
+  if (!isBoard()) return boardOnlyView("Board forms");
+  const list = await api.boardForms.list(), A = isAdmin();
+  return {
+    title: "Board forms", back: true,
+    body: html`<p class="muted" style="margin-top:0">Forms for board members to fill in, download or print. Members can't see this page.</p>
+      ${A ? html`<button class="btn btn-primary btn-block" id="addForm" style="margin-bottom:12px">+ Add a form</button>` : ""}
+      ${list.length ? list.map(f => html`<div class="card" data-form="${f.id}">
+          <div class="row" style="gap:12px;align-items:flex-start"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.title}</b>${f.note ? html`<div class="small muted">${f.note}</div>` : ""}<div class="small muted">Updated ${fmtDay(f.updated_at)}</div></div></div>
+          ${f.pdf_path ? html`<button class="btn btn-primary btn-block" data-do="open" style="margin-top:12px">Open to fill in or print</button>` : ""}
+          <div class="btn-row" style="margin-top:8px">
+            ${f.pdf_path ? html`<button class="btn btn-ghost grow" data-do="pdf">${I.download} PDF</button>` : ""}
+            ${f.edit_path ? html`<button class="btn btn-ghost grow" data-do="edit">${I.download} ${editLabel(f.edit_path)}</button>` : ""}</div>
+          ${A ? html`<div class="btn-row" style="margin-top:8px"><button class="btn btn-sm btn-ghost" data-do="change">Change or replace</button><button class="btn btn-sm btn-danger" data-do="remove">Remove</button></div>` : ""}</div>`)
+        : html`<div class="empty">No forms yet.</div>`}
+      ${list.some(f => f.pdf_path) ? html`<p class="small muted" style="margin:12px 2px">To print from a phone, open the form, tap the share button, then tap Print.</p>` : ""}`,
+    mount(root) {
+      const download = async (f, path) => {
+        const a = document.createElement("a"), url = URL.createObjectURL(await api.boardForms.file(path));
+        a.href = url; a.download = `${f.title.replace(/[^\w\- ]+/g, "").trim() || "form"}.${fileExt(path) || "pdf"}`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      };
+      const act = {
+        async open(f) {
+          const w = window.open("", "_blank");
+          try { const url = await api.boardForms.open(f.pdf_path); if (w) w.location = url; else location.href = url; } catch (e) { w?.close(); toast(e.message); }
+        },
+        pdf: (f, b) => busy(b, () => download(f, f.pdf_path)).catch(() => {}),
+        edit: (f, b) => busy(b, () => download(f, f.edit_path)).catch(() => {}),
+        change: f => boardFormEdit(f),
+        async remove(f) {
+          if (!await confirmBox("Remove this form?", `Board members will no longer see "${f.title}".`, "Remove", true)) return;
+          try { await api.boardForms.remove(f); } catch (e) { return toast(e.message); }
+          await render(); toast("Form removed");
+        }
+      };
+      $$("[data-do]", root).forEach(b => b.onclick = () => act[b.dataset.do](list.find(f => f.id === b.closest("[data-form]").dataset.form), b));
+      $("#addForm", root)?.addEventListener("click", () => boardFormEdit(null));
+    }
+  };
+}
+function boardFormEdit(f) {
+  const keep = path => path ? html` <span class="muted">(leave empty to keep the current one)</span>` : "";
+  modal(html`<h2>${f ? "Change form" : "Add a form"}</h2><form id="f">
+      <label for="bft">Name</label><input id="bft" required maxlength="120" value="${f?.title || ""}" placeholder="Union dues payroll deduction form">
+      <label for="bfn">Short note <span class="muted">(optional)</span></label><input id="bfn" maxlength="300" value="${f?.note || ""}" placeholder="Who fills it in and where it goes">
+      <label for="bfp">PDF to fill in or print${keep(f?.pdf_path)}</label><input id="bfp" type="file" accept=".pdf,application/pdf">
+      <label for="bfe">Word or Excel version${f?.edit_path ? keep(f.edit_path) : html` <span class="muted">(optional)</span>`}</label><input id="bfe" type="file" accept=".doc,.docx,.xls,.xlsx">
+      <div class="hint">Upload blank forms only. Every board member can open them.</div>
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">${f ? "Save" : "Add form"}</button></div></form>`,
+    (m, close) => $("#f", m).onsubmit = async e => {
+      e.preventDefault();
+      const title = $("#bft", m).value.trim(), note = $("#bfn", m).value.trim(), pdf = $("#bfp", m).files[0], edit = $("#bfe", m).files[0];
+      if (!title) return toast("Give the form a name.");
+      if (!f && !pdf && !edit) return toast("Choose a file.");
+      if (pdf && fileExt(pdf.name) !== "pdf") return toast("The first file has to be a PDF.");
+      if (edit && !/^(docx?|xlsx?)$/.test(fileExt(edit.name))) return toast("The second file has to be Word or Excel.");
+      if ([pdf, edit].some(x => x && x.size > 25 * 1024 * 1024)) return toast("That file is too large (max 25 MB).");
+      try { await busy(e.submitter, () => api.boardForms.save(f, { title, note, pdf, edit })); } catch { return; }
+      close(); await render(); toast(f ? "Form saved" : "Form added");
+    });
 }
 
 function boardInviteMessage(name, code) {

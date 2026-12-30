@@ -785,6 +785,22 @@ export const api = {
       save(); return wait(c);
     }
   },
+  // DEMO board forms: the list is saved in this browser; uploaded files last until the page is reloaded.
+  boardForms: {
+    files: new Map(),
+    async list() { need(isBoard(), "Board members only."); return wait([...(db.boardForms ||= [{ id: uuid(), title: "Sample form", note: "A made-up example.", pdf_path: "demo/sample.pdf", edit_path: "demo/sample.docx", updated_at: now() }])].sort((a, b) => a.title.localeCompare(b.title))); },
+    async save(old, { title, note, pdf, edit }) {
+      need(isAdmin(), "Only an administrator can change forms.");
+      const f = old ? db.boardForms.find(x => x.id === old.id) : { id: uuid() };
+      Object.assign(f, { title, note: note || null, updated_at: now() });
+      for (const [col, file] of [["pdf_path", pdf], ["edit_path", edit]]) if (file) { f[col] = uuid() + "/" + file.name; this.files.set(f[col], file); }
+      if (!old) db.boardForms.push(f); save();
+    },
+    async remove(f) { need(isAdmin(), "Only an administrator can remove forms."); db.boardForms = db.boardForms.filter(x => x.id !== f.id); save(); },
+    async open(path) { return URL.createObjectURL(await this.file(path)); },
+    async file(path) { const f = this.files.get(path); if (!f) throw new Error("Demo mode: this sample has no file behind it."); return f; }
+  },
+
   // DEMO discipline records: invented examples, kept in this browser only.
   discipline: {
     async list() { need(isBoard(), "Board members only."); return wait([...(db.ia || (db.ia = demoCases()))].filter(seeCase).sort((a, b) => (b.case_date || "").localeCompare(a.case_date || ""))); },

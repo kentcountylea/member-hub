@@ -449,6 +449,31 @@ export const api = {
     async handle(id, approve) { return check(await sb.rpc("handle_invite_request", { p_id: id, p_approve: approve })); }
   },
 
+  // Board forms: private files for board members; administrators manage them.
+  boardForms: {
+    async list() { return check(await sb.from("board_forms").select("*").order("title")); },
+    // old = the form being changed, or null for a new one. A file left out keeps the one already there.
+    async save(old, { title, note, pdf, edit }) {
+      const store = sb.storage.from("board-forms"), row = { title, note: note || null }, added = [], replaced = [];
+      try {
+        for (const [col, file] of [["pdf_path", pdf], ["edit_path", edit]]) {
+          if (!file) continue;
+          const path = `${crypto.randomUUID()}/${file.name.replace(/[^\w.\-]+/g, "_")}`;
+          check(await store.upload(path, file, { contentType: file.type || "application/octet-stream" }));
+          added.push(path); row[col] = path; if (old?.[col]) replaced.push(old[col]);
+        }
+        check(await (old ? sb.from("board_forms").update(row).eq("id", old.id) : sb.from("board_forms").insert(row)).select().single());
+      } catch (e) { if (added.length) await store.remove(added); throw e; }
+      if (replaced.length) await store.remove(replaced);
+    },
+    async remove(f) {
+      check(await sb.from("board_forms").delete().eq("id", f.id));
+      await sb.storage.from("board-forms").remove([f.pdf_path, f.edit_path].filter(Boolean));
+    },
+    async open(path) { return check(await sb.storage.from("board-forms").createSignedUrl(path, 600)).signedUrl; },
+    async file(path) { return check(await sb.storage.from("board-forms").download(path)); }
+  },
+
   // Discipline: IA cases (board members and admins; the server enforces who can edit)
   discipline: {
     async list() { return check(await sb.from("ia_cases").select("*").order("case_date", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false })); },

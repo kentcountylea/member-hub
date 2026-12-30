@@ -4983,3 +4983,52 @@ begin
 end $$;
 revoke all on function public.member_email_finish(uuid, text) from public, anon;
 grant execute on function public.member_email_finish(uuid, text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 45. BOARD FORMS: blank forms the board downloads and prints
+--     Board members see and download them. Administrators add, replace and remove them.
+--     The files sit in their own private storage, so members can't open them, even with a link.
+-- ---------------------------------------------------------------------
+create table if not exists public.board_forms (
+  id          uuid primary key default gen_random_uuid(),
+  title       text not null check (length(trim(title)) between 1 and 120),
+  note        text check (length(note) <= 300),
+  pdf_path    text,     -- the version to fill in or print
+  edit_path   text,     -- the Word or Excel version
+  created_by  uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  check (pdf_path is not null or edit_path is not null)
+);
+alter table public.board_forms enable row level security;
+revoke all on public.board_forms from anon;
+grant select, insert, update, delete on public.board_forms to authenticated;
+drop policy if exists "board forms read"  on public.board_forms;
+drop policy if exists "board forms write" on public.board_forms;
+create policy "board forms read"  on public.board_forms for select using (public.is_board());
+create policy "board forms write" on public.board_forms for all using (public.is_admin()) with check (public.is_admin());
+
+insert into storage.buckets (id, name, public, file_size_limit) values ('board-forms', 'board-forms', false, 26214400)
+on conflict (id) do update set public = false, file_size_limit = 26214400;
+drop policy if exists "board forms files read"   on storage.objects;
+drop policy if exists "board forms files add"    on storage.objects;
+drop policy if exists "board forms files remove" on storage.objects;
+create policy "board forms files read"   on storage.objects for select using (bucket_id = 'board-forms' and public.is_board());
+create policy "board forms files add"    on storage.objects for insert with check (bucket_id = 'board-forms' and public.is_admin());
+create policy "board forms files remove" on storage.objects for delete using (bucket_id = 'board-forms' and public.is_admin());
+
+create or replace function public.audit_board_form() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'UPDATE' then
+    if (new.title, new.note, new.pdf_path, new.edit_path) is not distinct from (old.title, old.note, old.pdf_path, old.edit_path) then return new; end if;
+    new.updated_at := now();
+  end if;
+  perform public.log_action(case tg_op when 'INSERT' then 'board_form.added' when 'UPDATE' then 'board_form.updated' else 'board_form.removed' end,
+    jsonb_build_object('title', case when tg_op = 'DELETE' then old.title else new.title end));
+  return case when tg_op = 'DELETE' then old else new end;
+end $$;
+revoke all on function public.audit_board_form() from public, anon, authenticated;
+drop trigger if exists audit_board_forms on public.board_forms;
+create trigger audit_board_forms before insert or update or delete on public.board_forms
+  for each row execute function public.audit_board_form();
