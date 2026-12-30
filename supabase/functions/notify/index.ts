@@ -138,6 +138,21 @@ Deno.serve(async (req) => {
         .eq("status", "pending").is("alerted_at", null).gt("created_at", new Date(Date.now() - 15 * 60_000).toISOString()).select("id");
       if (e1) throw e1;
       if (!fresh?.length) return json({ ok: true });
+      // Board members aren't on the dues list: email them their own board link, only at the address on file.
+      let left = fresh.length;
+      for (const q of fresh) {
+        const { data: b, error: e3 } = await svc.rpc("board_join_claim", { p_request: q.id });
+        if (e3) console.error("board_join_claim", e3.message);
+        if (!b) continue;
+        const sent = b.wait || await sendMail([b.email], { subject: "Finish joining the " + MAIL_NAME,
+          lines: ["Your board member link", `${b.name}, tap the button to create your ${MAIL_NAME} account. Your board access is already set up, so no one has to approve it.`,
+            "The link works once and is just for you. Please don't forward it."],
+          button: { label: "Create my account", url: APP_URL + "?join=" + encodeURIComponent(b.code) },
+          foot: "Sent because someone asked to join with your name. If it wasn't you, ignore this email and let the board know." }) > 0;
+        const { error: e4 } = await svc.rpc("board_join_done", { p_request: q.id, p_code: b.code, p_sent: sent });
+        if (e4) console.error("board_join_done", e4.message); else if (sent) left--;
+      }
+      if (!left) return json({ ok: true });
       const { count } = await svc.from("invite_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
       const { data: board, error: e2 } = await svc.from("push_subscriptions").select("id, endpoint, p256dh, auth, profiles!inner(role, active)")
         .eq("profiles.active", true).in("profiles.role", ["board", "admin"]);

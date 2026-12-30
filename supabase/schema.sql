@@ -4318,7 +4318,56 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.first_name_matches(text, text, text) from public, anon, authenticated;
 
--- 'ok', 'no_match', 'in_use' or 'not_eligible'. Internal: the sign-up check and the trigger share it.
+-- Board members aren't on the dues list. An unused board invite marked auto_join lets its owner in without
+-- anyone approving: when they ask to join, their invite link is emailed to the address the union already has.
+-- A name or number alone never gives board access.
+alter table public.invite_codes add column if not exists auto_join boolean not null default false;
+alter table public.invite_codes add column if not exists auto_sent_at timestamptz;
+
+create or replace function public.board_join_invite(p_full text) returns text
+language sql stable security definer set search_path = public as $$
+  select min(i.code) from public.invite_codes i
+   where i.auto_join and i.role = 'board' and i.used_by is null and not i.revoked and (i.expires_at is null or i.expires_at > now())
+     and (public.name_alike(p_full, null, public.name_key(i.full_name))
+          or exists (select 1 from public.board_directory b where b.invite_code = i.code and public.name_alike(p_full, null, public.name_key(b.name))))
+  having count(*) = 1
+$$;
+revoke all on function public.board_join_invite(text) from public, anon, authenticated;
+
+-- For the notify function only. Returns {code, email, name} to send, {wait: true} if it went out in the last
+-- 15 minutes, or null when this request isn't a board member's. The email typed on the request is never used.
+create or replace function public.board_join_claim(p_request uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r public.invite_requests%rowtype; i public.invite_codes%rowtype; v_email text;
+begin
+  select * into r from public.invite_requests where id = p_request and status = 'pending';
+  if not found then return null; end if;
+  select * into i from public.invite_codes where code = public.board_join_invite(r.full_name) for update;
+  if not found then return null; end if;
+  if i.auto_sent_at > now() - interval '15 minutes' then return jsonb_build_object('wait', true, 'code', i.code); end if;
+  select min(lower(trim(m.email))) into v_email from public.member_roster m
+   where coalesce(trim(m.email), '') <> '' and public.name_alike(i.full_name, null, public.name_key(m.full_name))
+  having count(distinct lower(trim(m.email))) = 1;
+  if v_email is null then return null; end if;
+  update public.invite_codes set auto_sent_at = now() where code = i.code;
+  return jsonb_build_object('code', i.code, 'email', v_email, 'name', i.full_name);
+end $$;
+revoke all on function public.board_join_claim(uuid) from public, anon, authenticated;
+grant execute on function public.board_join_claim(uuid) to service_role;
+
+-- After the email: sent = the request is done; not sent = it stays waiting for the board.
+create or replace function public.board_join_done(p_request uuid, p_code text, p_sent boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not p_sent then update public.invite_codes set auto_sent_at = null where code = p_code; return; end if;
+  update public.invite_requests set status = 'approved', invite_code = p_code, handled_at = now() where id = p_request and status = 'pending';
+  insert into public.audit_log(actor_id, action, details)
+  select null, 'board.link_emailed', jsonb_build_object('name', full_name) from public.invite_codes where code = p_code;
+end $$;
+revoke all on function public.board_join_done(uuid, text, boolean) from public, anon, authenticated;
+grant execute on function public.board_join_done(uuid, text, boolean) to service_role;
+
+-- 'ok', 'no_match', 'in_use', 'not_eligible' or 'board_email'. Internal: the sign-up check and the trigger share it.
 create or replace function public.employee_join_status(p_emp text, p_full text) returns text
 language plpgsql stable security definer set search_path = public as $$
 declare d public.dues_list%rowtype;
@@ -4326,6 +4375,8 @@ begin
   select * into d from public.dues_list where employee_id = trim(coalesce(p_emp, ''));
   -- Not on the dues list, but the board marked them Keep and the union's contact list has this number for them.
   if not found then
+    -- A board member with a waiting board invite: their link goes to the email on file (below).
+    if public.board_join_invite(p_full) is not null then return 'board_email'; end if;
     if not exists (select 1 from public.member_roster r where r.employee_id = trim(coalesce(p_emp, ''))
                       and public.name_alike(p_full, null, public.name_key(r.full_name))
                       and public.dues_exception_for(r.full_name) = 'keep')
@@ -4345,7 +4396,7 @@ begin
 end $$;
 revoke all on function public.employee_join_status(text, text) from public, anon, authenticated;
 
--- Called by the sign-up page before it creates the account. Says only ok / no_match / in_use / not_eligible.
+-- Called by the sign-up page before it creates the account. Says only ok / no_match / in_use / not_eligible / board_email.
 create or replace function public.employee_join_check(p_emp text, p_full text) returns text
 language plpgsql security definer set search_path = public as $$
 declare v_ip text := coalesce(public.request_ip(), 'unknown'); st text;

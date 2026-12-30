@@ -553,11 +553,19 @@ function showJoinDetails(panel, code, inv, vals = null) {
           if (pick.board) r0 = "new_email"; else { $("#em").value = pick.email; remember(); }
         }
         if (r0 !== "ok") {
-          const why = { no_match: "employee number and name didn't match the dues list", new_email: "the number and name match, but they want to use a different email than the one on file. Check that it's really them", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member" }[r0] || r0;
+          const why = { no_match: "employee number and name didn't match the dues list", new_email: "the number and name match, but they want to use a different email than the one on file. Check that it's really them", in_use: "an account already uses this employee number", not_eligible: "marked as no longer a member", board_email: "board member. Their link goes to the email on file" }[r0] || r0;
           await busy(e.submitter, () => api.inviteRequests.request({ name: $("#nm").value.trim(), badge: $("#bd").value.trim(), email: $("#em").value, phone: $("#mph").value.trim(),
             note: `Tried to join with employee # ${emp}: ${why}.`, ref: S.refBy }));
           api.push.notify("invite_request").catch(() => {});
           joinMem.clear(); S.wantRequest = false;
+          if (r0 === "board_email") {
+            panel.innerHTML = rend(html`<h2>Check your email</h2>
+              <p>You're on the board, so you don't need approval. We're emailing your personal link to <b>the address the union has on file for you</b>, which may not be the one you just typed.</p>
+              <p class="muted">Tap the link to finish joining. It can take a few minutes. Check your Spam or Junk folder too. If it doesn't come, contact the Vice President.</p>
+              <p class="center small" style="margin-top:14px"><a href="#" id="bk2">Back to sign in</a></p>`);
+            $("#bk2", panel).onclick = ev => { ev.preventDefault(); showSignIn(panel); };
+            return;
+          }
           panel.innerHTML = rend(html`<h2>Sent to the board</h2>
             <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>` : r0 === "new_email" ? html`Your number and name match. Because you're using a new email, a board member will confirm it's you first.` : html`We couldn't match employee number <b>${emp}</b> with the name you entered on the union's dues list.`}</p>
             <p class="muted">We've sent your details to the board. Once they approve you, you'll get an email with a link to set your password, and you're in. Check your Spam or Junk folder too.</p>
