@@ -4278,6 +4278,7 @@ $$;
 -- Anyone on the County dues list can join without an invite code: their
 -- employee number must be on the list and the last name they type must match
 -- it. One account per employee number. Quit or Retired (section 36) can't.
+-- Someone marked Keep can too, if the contact list has their number.
 -- Anything that doesn't match goes to the board as an invite request.
 -- Invite codes still work for everyone else (board members, Keep, others).
 -- =====================================================================
@@ -4323,7 +4324,16 @@ language plpgsql stable security definer set search_path = public as $$
 declare d public.dues_list%rowtype;
 begin
   select * into d from public.dues_list where employee_id = trim(coalesce(p_emp, ''));
-  if not found or not public.last_name_matches(p_full, d.last_name)
+  -- Not on the dues list, but the board marked them Keep and the union's contact list has this number for them.
+  if not found then
+    if not exists (select 1 from public.member_roster r where r.employee_id = trim(coalesce(p_emp, ''))
+                      and public.name_alike(p_full, null, public.name_key(r.full_name))
+                      and public.dues_exception_for(r.full_name) = 'keep')
+       or coalesce(public.dues_exception_for(p_full), '') <> 'keep' then return 'no_match'; end if;
+    if exists (select 1 from public.profiles where dues_employee_id = trim(p_emp)) then return 'in_use'; end if;
+    return 'ok';
+  end if;
+  if not public.last_name_matches(p_full, d.last_name)
      -- the first name as payroll has it, or as the union's contact list has it
      or not (public.first_name_matches(p_full, d.first_name, d.middle)
              or exists (select 1 from public.member_roster r where r.employee_id = d.employee_id and public.first_name_matches(p_full, r.full_name, null)))
