@@ -317,7 +317,7 @@ const ROUTES = [
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
   [/^#\/admin\/add$/, () => viewAddMember()], [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
   [/^#\/discipline$/, () => viewDiscipline()], [/^#\/discipline\/new$/, () => viewCaseForm(null)],
-  [/^#\/discipline\/([^/]+)\/edit$/, m => viewCaseForm(m[1])], [/^#\/discipline\/([^/]+)$/, m => viewCase(m[1])]
+  [/^#\/discipline\/([^/]+)\/edit$/, m => viewCaseForm(m[1])], [/^#\/discipline\/([^/]+)\/report\/([^/]+)$/, m => viewRepReport(m[1], m[2])], [/^#\/discipline\/([^/]+)$/, m => viewCase(m[1])]
 ];
 const TAB_OF = h => h.startsWith("#/votes") ? "votes" : (h.startsWith("#/board") || h.startsWith("#/ask")) ? "ask" : h.startsWith("#/community") ? "community" : (h === "" || h === "#/" || h.startsWith("#/home")) ? "home" : "more";
 
@@ -1966,7 +1966,7 @@ function viewMore() {
       </div>
       <p class="center small muted">${C.appName} · ${DEMO ? "Demo" : "Secure connection"}</p>`,
     mount(root) { $$('a[href="#viewas"]', root).forEach(a => a.onclick = e => { e.preventDefault(); viewAsDialog(); });
-      $("#so", root).onclick = async () => { await unsubscribePush(); await api.signOut(); location.hash = "#/home"; }; }
+      $("#so", root).onclick = async () => { if (!await clearReportDrafts()) return; await unsubscribePush(); await api.signOut(); location.hash = "#/home"; }; }
   };
 }
 
@@ -3307,8 +3307,201 @@ async function viewCaseForm(id) {
   };
 }
 
+// ---------- Rep reports: the Union Representative Report, written inside an IA case ----------
+const REPORT_HIST = { report_started: "Started a rep report", report_finished: "Finished a rep report", report_reopened: "Reopened a rep report", report_deleted: "Deleted a rep report" };
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const clock12 = t => { const [h, m] = (t || "").split(":").map(Number); return t ? `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}` : ""; };
+const canEditReport = r => isAdmin() || r.author_id === S.me.id;
+// What was typed is kept on this phone until the server has it, so a dead signal loses nothing.
+const draftKey = id => `repDraft:${S.me.id}:${id}`;
+const getDraft = id => { try { return JSON.parse(localStorage.getItem(draftKey(id)) || "null"); } catch { return null; } };
+const openReports = new Map();
+const sameData = (a, b) => { const n = v => Array.isArray(v) ? v.map(n) : v && typeof v === "object" ? Object.keys(v).sort().map(k => [k, n(v[k])]) : v; return JSON.stringify(n(a)) === JSON.stringify(n(b)); };
+function reportSaver(r) {
+  const x = { id: r.id, rev: r.rev, data: r.data, dirty: false, conflict: false, error: "", savedAt: null, timer: 0, busy: null, paint() {} };
+  const keep = () => { try { localStorage.setItem(draftKey(x.id), JSON.stringify({ rev: x.rev, data: x.data })); } catch {} };
+  const later = ms => { clearTimeout(x.timer); x.timer = setTimeout(() => x.flush(), ms); };
+  x.change = data => { x.data = data; x.dirty = true; keep(); x.paint(); if (!x.conflict) later(1200); };
+  x.stop = () => { clearTimeout(x.timer); x.dirty = false; localStorage.removeItem(draftKey(x.id)); openReports.delete(x.id); };
+  x.flush = () => x.busy ||= (async () => {
+    clearTimeout(x.timer);
+    try {
+      while (x.dirty && !x.conflict) {
+        const sent = x.data;
+        let got = await api.discipline.reportSave(x.id, x.rev, { data: sent });
+        if (!got) {
+          // Either it changed somewhere else, or our last save arrived but the answer got lost.
+          const cur = await api.discipline.report(x.id);
+          if (cur?.status === "draft" && sameData(cur.data, sent)) got = cur; else { x.conflict = true; break; }
+        }
+        x.rev = got.rev; x.savedAt = new Date(); x.error = "";
+        if (x.data === sent) { x.dirty = false; localStorage.removeItem(draftKey(x.id)); } else keep();
+      }
+    } catch (e) { x.error = e.message || "No connection"; if (openReports.has(x.id)) later(8000); }
+    x.busy = null; x.paint(); return !x.dirty;
+  })();
+  openReports.set(x.id, x); return x;
+}
+addEventListener("online", () => openReports.forEach(x => x.dirty && x.flush()));
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") openReports.forEach(x => x.dirty && x.flush()); });
+// Signing out: send anything unsaved first, then leave no report text on the phone.
+async function clearReportDrafts() {
+  await Promise.race([Promise.all([...openReports.values()].filter(x => x.dirty).map(x => x.flush())), new Promise(r => setTimeout(r, 5000))]);
+  const keys = Object.keys(localStorage).filter(k => k.startsWith(`repDraft:${S.me?.id}:`));
+  if (keys.length && !await confirmBox("Unsaved rep report", "A rep report on this phone hasn't been saved yet. If you sign out now, those changes are lost.", "Sign out anyway", true, "Stay signed in")) return false;
+  [...openReports.values()].forEach(x => x.stop()); keys.forEach(k => localStorage.removeItem(k)); return true;
+}
+
+const reportBadge = r => r.status === "finished" ? html`<span class="badge b-closed">Finished</span>` : html`<span class="badge b-open">In progress</span>`;
+const repReportList = (c, list) => html`<div class="section-title"><h2>Rep reports</h2><span class="small muted">${list.length}</span></div>
+  ${list.length ? html`<div class="card list">${list.map(r => html`<a class="item" href="#/discipline/${c.id}/report/${r.id}"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${r.data.date ? caseDate(r.data.date) : "No meeting date"}</b> ${reportBadge(r)}${r.status === "draft" && getDraft(r.id) ? html` <span class="badge b-rejected">Not saved yet</span>` : ""}<div class="small muted">${nameOf(r.author_id)}</div></div>${I.chev}</a>`)}</div>` : ""}
+  <button class="btn ${list.length ? "btn-ghost" : "btn-primary"} btn-block" id="newRep">+ Start a rep report</button>
+  <p class="hint">Use this when you sit in on a meeting or interview. It saves as you type.</p>`;
+
+function startRepReport({ case: c, reports = [] }, btn) {
+  const at = c.interview_at && !reports.length ? toLocalInput(c.interview_at) : "", me = S.me.full_name;
+  const rep = c.rep_id ? S.names.get(c.rep_id)?.full_name || c.rep_name : c.rep_name;
+  const data = { employee: c.member_name || "", phone: c.member_phone || "", ia_number: c.ia_number || "", grievance_number: c.grievance_number || "", case_status: c.status || "open",
+    date: at ? at.slice(0, 10) : today(), location: (!reports.length && c.interview_location) || "", rep1: rep || me, rep2: rep && rep !== me ? me : "", purpose: (!reports.length && c.nature) || "" };
+  busy(btn, () => api.discipline.reportStart(c.id, data)).then(r => { location.hash = `#/discipline/${c.id}/report/${r.id}`; }).catch(() => {});
+}
+
+async function viewRepReport(caseId, id) {
+  if (!isBoard()) return boardOnlyView("Rep report");
+  const gone = { title: "Rep report", back: true, body: html`<div class="empty">This report wasn't found. It may have been deleted.</div>` };
+  await openReports.get(id)?.flush();
+  const [d, r] = await Promise.all([api.discipline.get(caseId), api.discipline.report(id)]), c = d.case;
+  if (!c || !r || r.case_id !== c.id || previewHidesCase(c, d.requests || [])) return gone;
+  const mine = canEditReport(r), edit = mine && r.status === "draft";
+  let local = mine ? getDraft(id) : null, x = null, clash = false;
+  if (edit) {
+    const was = openReports.get(id); if (was) { clearTimeout(was.timer); openReports.delete(id); }
+    x = reportSaver(r);
+    if (local && sameData(local.data, r.data)) { localStorage.removeItem(draftKey(id)); local = null; }
+    if (local) { if (local.rev === r.rev) { x.data = local.data; x.dirty = true; x.flush(); } else { clash = true; x.conflict = true; } }
+  }
+  const D = x ? x.data : r.data, F = D.followups || [];
+  const inp = (k, label, attrs = "") => html`<label for="r-${k}">${label}</label><input id="r-${k}" data-k="${k}" value="${D[k] || ""}" maxlength="200" autocomplete="off" ${raw(attrs)}>`;
+  const pick = (k, label, opts) => html`<label>${label}</label><div class="seg" data-pick="${k}" role="group" aria-label="${label}">${opts.map(([v, t]) => html`<button type="button" data-v="${v}" class="${D[k] === v ? "on" : ""}" aria-pressed="${D[k] === v}">${t}</button>`)}</div>`;
+  const two = (a, b) => html`<div class="row" style="gap:10px;align-items:flex-end"><div class="grow" style="min-width:0">${a}</div><div class="grow" style="min-width:0">${b}</div></div>`;
+  const time = (k, label) => html`<label for="r-${k}">${label}</label><div class="row" style="gap:6px"><input id="r-${k}" data-k="${k}" type="time" value="${D[k] || ""}" class="grow" style="min-width:0"><button type="button" class="btn btn-sm btn-ghost" data-now="${k}" style="flex:none">Now</button></div>`;
+  const area = (k, label, h, ph) => html`<label for="r-${k}">${label}</label><textarea id="r-${k}" data-k="${k}" maxlength="${k === "notes" ? 20000 : 6000}" style="min-height:${h}px" placeholder="${ph}">${D[k] || ""}</textarea>`;
+  const yn = [["yes", "Yes"], ["no", "No"]], ynText = { yes: "Yes", no: "No" };
+  const ro = (k, v) => v ? html`<tr><td class="muted small" style="width:38%">${k}</td><td>${v}</td></tr>` : "";
+  const list = (...a) => a.filter(Boolean).join(", ");
+  const form = () => html`
+    <div class="card"><h2 style="margin-top:0">Employee</h2>${inp("employee", "Employee")}${two(inp("badge", "Badge number"), inp("phone", "Phone", 'type="tel"'))}${inp("job", "Job or assignment")}
+      ${two(inp("ia_number", "IA number"), inp("grievance_number", "Grievance number"))}${pick("case_status", "Status", [["open", "Open"], ["closed", "Closed"]])}</div>
+    <div class="card"><h2 style="margin-top:0">Meeting</h2>${inp("date", "Date", 'type="date"')}${time("begin", "Begin time")}${time("end", "End time")}${inp("location", "Location")}
+      ${inp("rep1", "Union Representative")}${inp("rep2", "Second Union Representative")}
+      ${inp("sup1", "Supervisors present")}<input data-k="sup2" value="${D.sup2 || ""}" maxlength="200" aria-label="Second supervisor" autocomplete="off" style="margin-top:6px"><input data-k="sup3" value="${D.sup3 || ""}" maxlength="200" aria-label="Third supervisor" autocomplete="off" style="margin-top:6px">
+      ${pick("recorded", "Recorded", yn)}${pick("garrity", "Garrity read", yn)}${pick("miranda", "Miranda read", yn)}</div>
+    <div class="card">${area("purpose", "Purpose of meeting", 90, "Why the meeting was called")}${area("notes", "Notes", 220, "What was asked, what was said, anything to follow up on")}${area("discipline", "Discipline", 90, "What was given or proposed. Leave blank if none yet.")}</div>
+    <div class="card"><h2 style="margin-top:0">Follow-up</h2>${[0, 1, 2].map(i => html`<label for="fs${i}">Next step ${i + 1}</label><input id="fs${i}" data-f="${i}" data-fk="step" maxlength="200" value="${F[i]?.step || ""}" autocomplete="off">
+      ${two(html`<input data-f="${i}" data-fk="who" maxlength="100" value="${F[i]?.who || ""}" placeholder="Who is handling it" aria-label="Who is handling step ${i + 1}" autocomplete="off" style="margin-top:6px">`, html`<input data-f="${i}" data-fk="due" type="date" value="${F[i]?.due || ""}" aria-label="Due date for step ${i + 1}">`)}`)}</div>`;
+  const read = () => html`<div class="card"><table class="simple">${ro("Employee", D.employee)}${ro("Badge number", D.badge)}${ro("Phone", D.phone)}${ro("Job or assignment", D.job)}${ro("IA number", D.ia_number)}${ro("Grievance number", D.grievance_number)}${ro("Status", { open: "Open", closed: "Closed" }[D.case_status])}
+      ${ro("Date", caseDate(D.date))}${ro("Time", [clock12(D.begin), clock12(D.end)].filter(Boolean).join(" to "))}${ro("Location", D.location)}${ro("Union Representative", list(D.rep1, D.rep2))}${ro("Supervisors present", list(D.sup1, D.sup2, D.sup3))}
+      ${ro("Recorded", ynText[D.recorded])}${ro("Garrity read", ynText[D.garrity])}${ro("Miranda read", ynText[D.miranda])}</table></div>
+    ${[["Purpose of meeting", D.purpose], ["Notes", D.notes], ["Discipline", D.discipline]].map(([t, v]) => v ? html`<div class="section-title"><h2>${t}</h2></div><div class="card"><div class="body">${text(v)}</div></div>` : "")}
+    ${F.some(f => f?.step || f?.who || f?.due) ? html`<div class="section-title"><h2>Follow-up</h2></div><div class="card list">${F.filter(f => f?.step || f?.who || f?.due).map(f => html`<div class="item"><div class="grow"><b>${f.step || "Next step"}</b><div class="small muted">${[f.who, f.due && "due " + caseDate(f.due)].filter(Boolean).join(" · ")}</div></div></div>`)}</div>` : ""}`;
+  return {
+    title: "Rep report", back: true,
+    body: html`${confidential}
+      <div class="meta">${reportBadge(r)}<span class="small muted">${r.status === "finished" ? `Finished ${fmtDate(r.finished_at)}${r.finished_by ? " by " + nameOf(r.finished_by) : ""}` : "Written by " + nameOf(r.author_id)}</span></div>
+      <h1 style="margin:0 0 8px">${c.member_name}</h1>
+      ${clash ? html`<div class="card" role="alert"><b>This report was changed somewhere else</b><p class="small">This phone also has changes that weren't saved. Pick the version to keep. The other one is lost.</p>
+        <div class="btn-row"><button class="btn btn-ghost grow" id="useSaved">Keep the saved one</button><button class="btn btn-primary grow" id="useMine">Keep this phone's</button></div></div>` : ""}
+      ${edit ? html`<div class="small rr-save" id="rrs" role="status"></div><fieldset id="rrf" style="border:0;padding:0;margin:0;min-width:0" ${clash ? "disabled" : ""}>${form()}</fieldset>` : read()}
+      ${edit ? html`<button class="btn btn-primary btn-block" id="rrFin" ${clash ? "disabled" : ""}>Finish report</button><p class="hint">Finishing locks the report. You or an administrator can reopen it.</p>` : ""}
+      <button class="btn btn-ghost btn-block" id="rrPdf">${I.download} Print or save as PDF</button>
+      ${mine && r.status === "finished" ? html`<button class="btn btn-ghost btn-block" id="rrOpen" style="margin-top:8px">Reopen to make changes</button>` : ""}
+      ${isAdmin() || edit ? html`<button class="btn btn-danger btn-block" id="rrDel" style="margin-top:16px">Delete this report</button>` : ""}`,
+    mount(root) {
+      const here = location.hash, stat = $("#rrs", root);
+      if (x) {
+        x.paint = () => {
+          if (!stat.isConnected) return;
+          stat.classList.toggle("warn", !!(x.conflict || x.error));
+          stat.textContent = x.conflict ? (clash ? "" : "This report was changed somewhere else. Tap here to sort it out.") : x.dirty ? (x.error ? "Not saved yet. Your work is kept on this phone and will save when there's a signal." : "Saving…") : x.savedAt ? "Saved " + x.savedAt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Saves as you type";
+        };
+        x.paint(); stat.onclick = () => x.conflict && !clash && render();
+        const collect = () => {
+          const o = { ...x.data };
+          $$("[data-k]", root).forEach(e => o[e.dataset.k] = e.value);
+          $$("[data-pick]", root).forEach(p => o[p.dataset.pick] = $(".on", p)?.dataset.v || "");
+          o.followups = [0, 1, 2].map(i => Object.fromEntries($$(`[data-f="${i}"]`, root).map(e => [e.dataset.fk, e.value])));
+          x.change(o);
+        };
+        $("#rrf", root).addEventListener("input", collect);
+        $$("[data-pick] button", root).forEach(b => b.onclick = () => { const on = b.classList.contains("on"); $$("button", b.parentElement).forEach(y => { const v = y === b && !on; y.classList.toggle("on", v); y.setAttribute("aria-pressed", v); }); collect(); });
+        $$("[data-now]", root).forEach(b => b.onclick = () => { const n = new Date(); $(`#r-${b.dataset.now}`, root).value = `${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`; collect(); });
+        $("#useSaved", root)?.addEventListener("click", () => { x.stop(); render(); });
+        $("#useMine", root)?.addEventListener("click", async e => { x.conflict = false; x.data = local.data; x.dirty = true; if (await busy(e.currentTarget, () => x.flush())) render(); else toast("Couldn't save. Check your signal and try again."); });
+        $("#rrFin", root).onclick = async e => {
+          const v = x.data, miss = [["employee", "Employee"], ["date", "Date"], ["begin", "Begin time"], ["end", "End time"], ["location", "Location"], ["rep1", "Union Representative"], ["recorded", "Recorded"], ["garrity", "Garrity read"], ["miranda", "Miranda read"], ["purpose", "Purpose of meeting"]].filter(([k]) => !(v[k] || "").trim()).map(([, t]) => t);
+          if (!await confirmBox("Finish this report?", (miss.length ? `Still blank: ${miss.join(", ")}. ` : "") + "It will be locked. You or an administrator can reopen it.", miss.length ? "Finish anyway" : "Finish report")) return;
+          let done;
+          try {
+            await busy(e.target, async () => {
+              if (!await x.flush()) throw new Error(x.conflict ? "This report was changed somewhere else. Open it again first." : "Couldn't save. Check your signal, then tap Finish again.");
+              done = await api.discipline.reportSave(id, x.rev, { status: "finished" });
+              if (!done) throw new Error("This report was changed somewhere else. Open it again first.");
+            });
+          } catch { return; }
+          const final = x.data; x.stop();
+          if (location.hash === here) await render();
+          toast("Report finished");
+          if (canEditCase(c)) offerCaseUpdate(c, final);
+        };
+      }
+      const pdfMod = import("./report-pdf.js"); pdfMod.catch(() => {});
+      $("#rrPdf", root).onclick = async e => {
+        // Phones: the share sheet has Print and Save. Computers: a new tab.
+        const phone = matchMedia("(pointer: coarse)").matches && navigator.canShare, w = phone ? null : window.open("", "_blank");
+        try {
+          await busy(e.currentTarget, async () => {
+            const v = x ? x.data : r.data, blob = await (await pdfMod).reportPdf({ ...v, date: caseDate(v.date), begin: clock12(v.begin), end: clock12(v.end), followups: (v.followups || []).map(f => ({ ...f, due: caseDate(f.due) })) },
+              { state: r.status === "finished" ? `Finished ${fmtDate(r.finished_at)}${r.finished_by ? " by " + nameOf(r.finished_by) : ""}` : "DRAFT: not finished" });
+            const name = `Rep report ${(v.employee || "").replace(/[^\w\- ]+/g, "")} ${v.date || ""}`.trim() + ".pdf", file = new File([blob], name, { type: "application/pdf" }), url = URL.createObjectURL(blob);
+            const save = () => { const a = document.createElement("a"); a.href = url; a.download = name; a.click(); };
+            if (phone && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }).catch(err => { if (err.name !== "AbortError") save(); });
+            else if (w) w.location = url; else save();
+            setTimeout(() => URL.revokeObjectURL(url), 120000);
+          });
+        } catch { w?.close(); }
+      };
+      $("#rrOpen", root)?.addEventListener("click", async e => {
+        const b = e.currentTarget; if (!await confirmBox("Reopen this report?", "The case history will show that it was reopened.", "Reopen")) return;
+        try { await busy(b, async () => { if (!await api.discipline.reportSave(id, r.rev, { status: "draft" })) throw new Error("This report was changed somewhere else. Open it again first."); }); } catch { return; }
+        render();
+      });
+      $("#rrDel", root)?.addEventListener("click", async e => {
+        const b = e.currentTarget; if (!await confirmBox("Delete this report?", "It can't be undone. The case history will show that it was deleted.", "Delete", true)) return;
+        try { await busy(b, () => api.discipline.reportRemove(id)); } catch { return; }
+        x?.stop(); localStorage.removeItem(draftKey(id)); toast("Report deleted"); location.hash = "#/discipline/" + c.id;
+      });
+    }
+  };
+}
+// After finishing: offer to copy new details to the case. Anything already on the case starts unticked.
+function offerCaseUpdate(c, v) {
+  const rows = [["ia_number", "IA number", v.ia_number], ["grievance_number", "Grievance number", v.grievance_number], ["punishment", "Discipline (Punishment on the case)", v.discipline]]
+    .map(([k, label, val]) => ({ k, label, val: (val || "").trim(), old: (c[k] || "").trim() })).filter(o => o.val && o.val !== o.old);
+  if (!rows.length) return;
+  modal(html`<h2>Update the case too?</h2><p class="small muted">These are on your report but not on the case. Tick the ones to copy.</p>
+    ${rows.map(o => html`<label class="check" style="align-items:flex-start"><input type="checkbox" value="${o.k}" ${o.old ? "" : "checked"}> <span><b>${o.label}:</b> ${o.val}${o.old ? html`<br><span class="small muted">Replaces: ${o.old}</span>` : ""}</span></label>`)}
+    <div class="btn-row" style="margin-top:14px"><button class="btn btn-ghost" data-close>Leave the case as is</button><button class="btn btn-primary" id="cuGo">Update case</button></div>`,
+    (m, close) => $("#cuGo", m).onclick = async e => {
+      const f = Object.fromEntries($$("input:checked", m).map(i => [i.value, rows.find(o => o.k === i.value).val])); if (!Object.keys(f).length) return close();
+      if (f.grievance_number) f.grievance_filed = true;
+      try { await busy(e.currentTarget, () => api.discipline.save(c.id, f)); } catch { return; }
+      close(); toast("Case updated");
+    });
+}
+
 const histText = h => h.action === "created" ? "Created the case" : h.action === "note_added" ? "Added a note" : h.action === "file_added" ? `Attached ${h.changes?.name || "a file"}`
   : h.action === "file_removed" ? `Removed ${h.changes?.name || "a file"}` : h.action === "deleted" ? "Deleted the case"
+  : REPORT_HIST[h.action] ? REPORT_HIST[h.action] + (h.changes?.writer && h.changes.writer !== S.names.get(h.actor_id)?.full_name ? ` (written by ${h.changes.writer})` : "")
   : h.action === "rep_requested" ? (h.changes?.whole_board ? `Asked the whole board to cover (${h.changes?.asked ?? 0} asked)` : `Asked ${h.changes?.asked ?? 0} board member${h.changes?.asked === 1 ? "" : "s"} to cover`) : "Edited " + Object.keys(h.changes || {}).map(k => CASE_FIELDS[k] || k).join(", ");
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round((n || 0) / 1024)) + " KB";
 
@@ -3326,6 +3519,7 @@ async function viewCase(id) {
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><h1 style="margin:0">${c.member_name}</h1>${can ? html`<a class="btn btn-sm btn-primary" href="#/discipline/${c.id}/edit" style="flex:none">${I.edit || "✏️"} Edit</a>` : ""}</div>
       ${coveragePanel(c, d.requests || [])}
       <div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("member_phone", c.member_phone ? html`<a href="${telHref(c.member_phone)}">${c.member_phone}</a> · <a href="${smsHref(c.member_phone)}">Text</a>` : "")}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
+      ${repReportList(c, d.reports || [])}
       <div class="section-title"><h2>Narrative</h2></div><div class="card"><div class="body">${c.narrative ? text(c.narrative) : html`<span class="muted">None written yet.</span>`}</div></div>
       ${c.grievance_filed ? html`<div class="section-title"><h2>Grievance / appeal</h2></div><div class="card"><table class="simple">${row("grievance_number", c.grievance_number)}${row("grievance_outcome", c.grievance_outcome || "Pending")}</table></div>` : ""}
       ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. Any board member can add notes and files.</p>`}
@@ -3345,6 +3539,7 @@ async function viewCase(id) {
     mount(root) {
       $("#canCover", root)?.addEventListener("click", e => answerRep(c.id, true, e.currentTarget));
       $("#cantCover", root)?.addEventListener("click", e => answerRep(c.id, false, e.currentTarget));
+      $("#newRep", root)?.addEventListener("click", e => startRepReport(d, e.currentTarget));
       $("#askMore", root)?.addEventListener("click", () => askModal(c.id, (d.requests || []).map(r => r.user_id), !!c.exec_only));
       $("#nf", root)?.addEventListener("submit", async e => { e.preventDefault(); await busy(e.submitter, () => api.discipline.addNote(c.id, $("#nt", root).value.trim())); toast("Note added"); render(); });
       $$("[data-open]", root).forEach(b => b.onclick = async () => { const f = d.files.find(x => String(x.id) === b.dataset.open); const url = await busy(b, () => api.discipline.fileUrl(f)); window.open(url, "_blank", "noopener"); });

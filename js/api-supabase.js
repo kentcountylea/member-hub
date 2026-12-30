@@ -478,13 +478,14 @@ export const api = {
   discipline: {
     async list() { return check(await sb.from("ia_cases").select("*").order("case_date", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false })); },
     async get(id) {
-      const [c, notes, files, history, requests] = await Promise.all([
+      const [c, notes, files, history, requests, reports] = await Promise.all([
         sb.from("ia_cases").select("*").eq("id", id).maybeSingle(),
         sb.from("ia_notes").select("*").eq("case_id", id).order("created_at"),
         sb.from("ia_files").select("*").eq("case_id", id).order("created_at"),
         sb.from("ia_history").select("*").eq("case_id", id).order("at", { ascending: false }),
-        sb.from("ia_rep_requests").select("*").eq("case_id", id).order("asked_at")]);
-      return { case: check(c), notes: check(notes), files: check(files), history: check(history), requests: check(requests) };
+        sb.from("ia_rep_requests").select("*").eq("case_id", id).order("asked_at"),
+        sb.from("ia_reports").select("*").eq("case_id", id).order("created_at")]);
+      return { reports: check(reports), case: check(c), notes: check(notes), files: check(files), history: check(history), requests: check(requests) };
     },
     async save(id, f) {
       if (!id) return check(await sb.from("ia_cases").insert(f).select("id").single()).id;
@@ -504,6 +505,11 @@ export const api = {
       try { check(await sb.from("ia_files").insert({ case_id: id, name: file.name, path, size: file.size, uploaded_by: uid })); }
       catch (e) { await sb.storage.from("discipline").remove([path]); throw e; }
     },
+    // Rep reports. reportSave returns null when the report changed somewhere else since `rev`.
+    async report(rid) { return check(await sb.from("ia_reports").select("*").eq("id", rid).maybeSingle()); },
+    async reportStart(id, data) { return check(await sb.from("ia_reports").insert({ case_id: id, data }).select().single()); },
+    async reportSave(rid, rev, f) { return check(await sb.from("ia_reports").update(f).eq("id", rid).eq("rev", rev).select())[0] || null; },
+    async reportRemove(rid) { if (!check(await sb.from("ia_reports").delete().eq("id", rid).select("id")).length) throw new Error("Only an administrator can delete a finished report."); },
     async fileUrl(f) { return check(await sb.storage.from("discipline").createSignedUrl(f.path, 300)).signedUrl; },
     // IA rep coverage
     async requestRep(id, users) { return check(await sb.rpc("request_rep", { p_case: id, p_users: users && users.length ? users : null })); },

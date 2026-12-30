@@ -3286,8 +3286,11 @@ begin
         'Narrative', c.narrative, 'Files', (select string_agg(f.name, '; ' order by f.created_at) from public.ia_files f where f.case_id = c.id),
         'Created', c.created_at, 'Last changed', c.updated_at, 'Case id', c.id) order by c.case_date desc nulls last) from public.ia_cases c), '[]'),
     'IA notes', coalesce((select jsonb_agg(jsonb_build_object(
-        'Member', c.member_name, 'IA number', c.ia_number, 'Written', n.created_at, 'By', p.full_name, 'Note', n.body, 'Case id', c.id)
-        order by c.case_date desc nulls last, n.created_at) from public.ia_notes n join public.ia_cases c on c.id = n.case_id left join public.profiles p on p.id = n.author_id), '[]'),
+        'Member', c.member_name, 'IA number', c.ia_number, 'Written', n.at, 'By', p.full_name, 'Note', n.body, 'Case id', c.id)
+        order by c.case_date desc nulls last, n.at) from (
+          select case_id, author_id, created_at as at, body from public.ia_notes
+          union all select case_id, author_id, created_at, 'REP REPORT (' || status || '): ' || data::text from public.ia_reports) n
+        join public.ia_cases c on c.id = n.case_id left join public.profiles p on p.id = n.author_id), '[]'),
     'IA history', coalesce((select jsonb_agg(jsonb_build_object(
         'Member', c.member_name, 'IA number', c.ia_number, 'When', h.at, 'By', p.full_name, 'Action', h.action, 'Changes', h.changes::text, 'Case id', c.id)
         order by h.at) from public.ia_history h join public.ia_cases c on c.id = h.case_id left join public.profiles p on p.id = h.actor_id), '[]'),
@@ -5032,3 +5035,83 @@ revoke all on function public.audit_board_form() from public, anon, authenticate
 drop trigger if exists audit_board_forms on public.board_forms;
 create trigger audit_board_forms before insert or update or delete on public.board_forms
   for each row execute function public.audit_board_form();
+
+-- ---------------------------------------------------------------------
+-- 46. REP REPORTS: the Union Representative Report, written inside an IA case
+--     Whoever can see the case can read its reports and write their own. Only the writer and
+--     administrators change one. A finished report is locked until it is reopened.
+--     Starting, finishing, reopening and deleting are in the case history.
+-- ---------------------------------------------------------------------
+create table if not exists public.ia_reports (
+  id          uuid primary key default gen_random_uuid(),
+  case_id     uuid not null references public.ia_cases(id) on delete cascade,
+  author_id   uuid references public.profiles(id) on delete set null default auth.uid(),
+  status      text not null default 'draft' check (status in ('draft','finished')),
+  data        jsonb not null default '{}'::jsonb check (jsonb_typeof(data) = 'object' and length(data::text) <= 90000),
+  rev         int not null default 1,   -- goes up with every save, so two phones can't overwrite each other
+  finished_at timestamptz,
+  finished_by uuid references public.profiles(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists ia_reports_case on public.ia_reports(case_id, created_at);
+alter table public.ia_reports enable row level security;
+revoke all on public.ia_reports from anon;
+grant select, insert, update, delete on public.ia_reports to authenticated;
+
+create or replace function public.ia_report_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.author_id := auth.uid(); new.status := 'draft'; new.rev := 1; new.finished_at := null; new.finished_by := null;
+    new.created_at := now(); new.updated_at := now();
+    return new;
+  end if;
+  -- An account was deleted: only the name link is cleared.
+  if (new.data, new.status, new.case_id, new.rev) is not distinct from (old.data, old.status, old.case_id, old.rev)
+     and ((new.author_id is null and old.author_id is not null) or (new.finished_by is null and old.finished_by is not null)) then
+    new.finished_at := old.finished_at; new.created_at := old.created_at; new.updated_at := old.updated_at;
+    return new;
+  end if;
+  new.id := old.id; new.case_id := old.case_id; new.author_id := old.author_id; new.created_at := old.created_at;
+  new.finished_at := old.finished_at; new.finished_by := old.finished_by;
+  if old.status = 'finished' then
+    if new.status = 'finished' then raise exception 'This report is finished. Reopen it to make changes.'; end if;
+    new.data := old.data; new.finished_at := null; new.finished_by := null;
+  elsif new.status = 'finished' then
+    new.finished_at := now(); new.finished_by := auth.uid();
+  end if;
+  new.rev := old.rev + 1; new.updated_at := now();
+  return new;
+end $$;
+create or replace function public.ia_report_logged() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_case uuid := case when tg_op = 'DELETE' then old.case_id else new.case_id end; v_action text;
+begin
+  v_action := case when tg_op = 'INSERT' then 'report_started' when tg_op = 'DELETE' then 'report_deleted'
+    when old.status = 'draft' and new.status = 'finished' then 'report_finished'
+    when old.status = 'finished' and new.status = 'draft' then 'report_reopened' end;
+  -- Nothing to add when the whole case is being deleted.
+  if v_action is not null and exists (select 1 from public.ia_cases where id = v_case) then
+    insert into public.ia_history(case_id, actor_id, action, changes) values (v_case, auth.uid(), v_action,
+      jsonb_build_object('writer', (select full_name from public.profiles where id = case when tg_op = 'DELETE' then old.author_id else new.author_id end)));
+  end if;
+  return null;
+end $$;
+revoke all on function public.ia_report_guard() from public, anon, authenticated;
+revoke all on function public.ia_report_logged() from public, anon, authenticated;
+drop trigger if exists ia_report_guard on public.ia_reports;
+create trigger ia_report_guard before insert or update on public.ia_reports for each row execute function public.ia_report_guard();
+drop trigger if exists ia_report_logged on public.ia_reports;
+create trigger ia_report_logged after insert or update or delete on public.ia_reports for each row execute function public.ia_report_logged();
+
+drop policy if exists "ia reports read"   on public.ia_reports;
+drop policy if exists "ia reports add"    on public.ia_reports;
+drop policy if exists "ia reports edit"   on public.ia_reports;
+drop policy if exists "ia reports remove" on public.ia_reports;
+create policy "ia reports read"   on public.ia_reports for select using (public.can_see_case(case_id));
+create policy "ia reports add"    on public.ia_reports for insert with check (public.can_see_case(case_id) and author_id = auth.uid());
+create policy "ia reports edit"   on public.ia_reports for update using (public.can_see_case(case_id) and (author_id = auth.uid() or public.is_admin()))
+                                                         with check (public.can_see_case(case_id) and (author_id = auth.uid() or public.is_admin()));
+-- The writer can delete an unfinished report. Only an administrator can delete a finished one.
+create policy "ia reports remove" on public.ia_reports for delete using (public.can_see_case(case_id) and (public.is_admin() or (author_id = auth.uid() and status = 'draft')));

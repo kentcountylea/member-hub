@@ -806,12 +806,12 @@ export const api = {
     async list() { need(isBoard(), "Board members only."); return wait([...(db.ia || (db.ia = demoCases()))].filter(seeCase).sort((a, b) => (b.case_date || "").localeCompare(a.case_date || ""))); },
     async get(id) {
       need(isBoard(), "Board members only."); db.ia ||= demoCases();
-      return wait({ case: db.ia.find(c => c.id === id && seeCase(c)) || null, notes: (db.iaNotes || []).filter(n => n.case_id === id), files: (db.iaFiles || []).filter(f => f.case_id === id),
+      return wait({ reports: (db.iaReports || []).filter(r => r.case_id === id), case: db.ia.find(c => c.id === id && seeCase(c)) || null, notes: (db.iaNotes || []).filter(n => n.case_id === id), files: (db.iaFiles || []).filter(f => f.case_id === id),
         history: (db.iaHist || []).filter(h => h.case_id === id).sort((a, b) => b.at.localeCompare(a.at)), requests: (db.iaReq || []).filter(r => r.case_id === id) });
     },
     async save(id, f) {
       need(isBoard(), "Board members only."); db.ia ||= demoCases(); db.iaHist ||= [];
-      const rep_name = db.profiles.find(p => p.id === f.rep_id)?.full_name || f.rep_name || null;
+      const rep_name = id && !("rep_id" in f) ? db.ia.find(x => x.id === id)?.rep_name : db.profiles.find(p => p.id === f.rep_id)?.full_name || f.rep_name || null;
       if (!id) { const c = { id: uuid(), ...f, rep_name, coverage: f.rep_id ? "covered" : "none", created_by: db.me, created_at: now(), updated_at: now() }; db.ia.push(c); db.iaHist.push({ case_id: c.id, at: now(), actor_id: db.me, action: "created", changes: {} }); save(); return c.id; }
       const c = db.ia.find(x => x.id === id); need(isAdmin() || c.rep_id === db.me || (!c.rep_id && c.created_by === db.me), "Only the assigned Union Rep or an administrator can edit this case.");
       if (f.rep_id && f.rep_id !== c.rep_id) { f.coverage = "covered"; (db.iaReq || []).forEach(r => { if (r.case_id === id && r.response === "pending") r.response = "closed"; }); }
@@ -821,6 +821,17 @@ export const api = {
     async remove(id) { need(isAdmin(), "Only an administrator can delete a case."); db.ia = db.ia.filter(c => c.id !== id); log("discipline.case_deleted", {}); save(); },
     async addNote(id, body) { db.iaNotes ||= []; db.iaNotes.push({ id: Date.now(), case_id: id, author_id: db.me, body, created_at: now() }); (db.iaHist ||= []).push({ case_id: id, at: now(), actor_id: db.me, action: "note_added", changes: {} }); save(); },
     async upload(id, file) { db.iaFiles ||= []; db.iaFiles.push({ id: Date.now(), case_id: id, name: file.name, path: id + "/" + file.name, size: file.size, uploaded_by: db.me, created_at: now() }); (db.iaHist ||= []).push({ case_id: id, at: now(), actor_id: db.me, action: "file_added", changes: { name: file.name } }); save(); },
+    async report(rid) { need(isBoard(), "Board members only."); return wait(structuredClone((db.iaReports || []).find(r => r.id === rid && seeCase(db.ia.find(c => c.id === r.case_id))) || null)); },
+    async reportStart(id, data) { need(isBoard(), "Board members only."); const r = { id: uuid(), case_id: id, author_id: db.me, status: "draft", data, rev: 1, created_at: now(), updated_at: now() }; (db.iaReports ||= []).push(r); this.reportLog(r, "report_started"); save(); return structuredClone(r); },
+    async reportSave(rid, rev, f) {
+      if (!navigator.onLine) throw new TypeError("Failed to fetch");
+      const r = (db.iaReports || []).find(x => x.id === rid); if (!r || r.rev !== rev || !(isAdmin() || r.author_id === db.me)) return null;
+      need(r.status === "draft" || f.status === "draft", "This report is finished. Reopen it to make changes.");
+      if (f.status && f.status !== r.status) this.reportLog(r, f.status === "finished" ? "report_finished" : "report_reopened");
+      Object.assign(r, structuredClone(f), { rev: rev + 1, updated_at: now(), finished_at: f.status === "finished" ? now() : null, finished_by: f.status === "finished" ? db.me : null }); save(); return structuredClone(r);
+    },
+    async reportRemove(rid) { const r = db.iaReports.find(x => x.id === rid); need(isAdmin() || (r.author_id === db.me && r.status === "draft"), "Only an administrator can delete a finished report."); db.iaReports = db.iaReports.filter(x => x !== r); this.reportLog(r, "report_deleted"); save(); },
+    reportLog(r, action) { (db.iaHist ||= []).push({ case_id: r.case_id, at: now(), actor_id: db.me, action, changes: { writer: db.profiles.find(p => p.id === r.author_id)?.full_name } }); },
     async fileUrl() { return "data:text/plain,DEMO%20MODE%3A%20files%20are%20stored%20privately%20in%20the%20live%20app."; },
     async requestRep(id, users) {
       need(isBoard(), "Board members only."); db.iaReq ||= []; const c = db.ia.find(x => x.id === id); need(!c.rep_id, "This IA already has a rep.");
