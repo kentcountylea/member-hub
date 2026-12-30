@@ -672,3 +672,25 @@ input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-
 .rr-save:empty { display: none; }
 .rr-save.warn { color: var(--red); border-color: var(--red); font-weight: 600; }
 textarea.grows { field-sizing: content; max-height: none; }
+
+/* Board forms */
+.bf-intro { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0 0 14px; color: var(--muted); font-size: .85rem; }
+.bf-intro svg { width: 16px; height: 16px; flex: none; }
+.bf { padding: 16px; }
+.bf-top { display: flex; gap: 14px; align-items: flex-start; }
+.bf-top .grow { min-width: 0; }
+.bf h2 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+.bf p { margin: 4px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+.bf-date { margin-top: 6px; color: var(--muted); font-size: .78rem; }
+.bf-page { flex: none; width: 46px; height: 60px; padding: 18px 7px 0; border: 1px solid #d5dae3; border-radius: 4px; background: linear-gradient(var(--navy) 0 9px, var(--gold) 9px 11px, #fff 11px); box-shadow: 0 2px 5px rgba(16,24,40,.14); }
+.bf-page i { display: block; height: 3px; margin-bottom: 6px; border-radius: 2px; background: #cdd4df; }
+.bf-page i:first-child { width: 65%; }
+.bf-page i:last-child { width: 45%; }
+.bf-edit { flex: none; margin: -10px -8px 0 0; padding: 10px; min-height: 44px; min-width: 44px; border: 0; background: none; color: var(--muted); font-family: inherit; font-size: .85rem; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.bf-acts { display: flex; gap: 8px; margin-top: 14px; }
+.bf-acts .btn { flex: none; padding-left: 13px; padding-right: 13px; }
+.bf-acts .bf-open, .bf-acts .btn:only-child { flex: 1; }
+.bf-add { display: block; width: 100%; padding: 14px; border: 2px dashed var(--line); border-radius: var(--radius); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.bf-add span { display: block; color: var(--muted); font-size: .82rem; }
+.bf-remove { display: block; margin: 14px auto 0; padding: 10px; border: 0; background: none; color: var(--red); font-family: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; }
+@media (max-width: 350px) { .bf-acts { flex-wrap: wrap; } .bf-acts .btn { flex: 1; } .bf-acts .bf-open { flex-basis: 100%; } }

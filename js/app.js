@@ -2091,17 +2091,18 @@ async function viewBoardForms() {
   const list = await api.boardForms.list(), A = isAdmin();
   return {
     title: "Board forms", back: true,
-    body: html`<p class="muted" style="margin-top:0">Forms for board members to fill in, download or print. Members can't see this page.</p>
-      ${A ? html`<button class="btn btn-primary btn-block" id="addForm" style="margin-bottom:12px">+ Add a form</button>` : ""}
-      ${list.length ? list.map(f => html`<div class="card" data-form="${f.id}">
-          <div class="row" style="gap:12px;align-items:flex-start"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.title}</b>${f.note ? html`<div class="small muted">${f.note}</div>` : ""}<div class="small muted">Updated ${fmtDay(f.updated_at)}</div></div></div>
-          ${f.pdf_path ? html`<button class="btn btn-primary btn-block" data-do="open" style="margin-top:12px">Open to fill in or print</button>` : ""}
-          <div class="btn-row" style="margin-top:8px">
-            ${f.pdf_path ? html`<button class="btn btn-ghost grow" data-do="pdf">${I.download} PDF</button>` : ""}
-            ${f.edit_path ? html`<button class="btn btn-ghost grow" data-do="edit">${I.download} ${editLabel(f.edit_path)}</button>` : ""}</div>
-          ${A ? html`<div class="btn-row" style="margin-top:8px"><button class="btn btn-sm btn-ghost" data-do="change">Change or replace</button><button class="btn btn-sm btn-danger" data-do="remove">Remove</button></div>` : ""}</div>`)
+    body: html`<div class="bf-intro">${I.lock}<span>Only board members can see these forms.</span></div>
+      ${list.length ? list.map(f => html`<article class="card bf" data-form="${f.id}">
+          <div class="bf-top">
+            <div class="bf-page" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <div class="grow"><h2>${f.title}</h2>${f.note ? html`<p>${f.note}</p>` : ""}<div class="bf-date">Updated ${fmtDay(f.updated_at)}</div></div>
+            ${A ? html`<button class="bf-edit" data-do="change" aria-label="Edit ${f.title}">Edit</button>` : ""}</div>
+          <div class="bf-acts">
+            ${f.pdf_path ? html`<button class="btn btn-primary bf-open" data-do="open">Open or print</button><button class="btn btn-ghost" data-do="pdf" aria-label="Download ${f.title} as a PDF">${I.download} PDF</button>` : ""}
+            ${f.edit_path ? html`<button class="btn btn-ghost" data-do="edit" aria-label="Download the ${editLabel(f.edit_path)} version of ${f.title}">${I.download} ${editLabel(f.edit_path)}</button>` : ""}</div></article>`)
         : html`<div class="empty">No forms yet.</div>`}
-      ${list.some(f => f.pdf_path) ? html`<p class="small muted" style="margin:12px 2px">To print from a phone, open the form, tap the share button, then tap Print.</p>` : ""}`,
+      ${A ? html`<button class="bf-add" id="addForm"><b>+ Add a form</b><span>Upload a PDF, Word or Excel file</span></button>` : ""}
+      ${list.some(f => f.pdf_path) ? html`<p class="small muted center" style="margin:14px 2px">Printing from a phone? Open the form, tap the share button, then Print.</p>` : ""}`,
     mount(root) {
       const download = async (f, path) => {
         const a = document.createElement("a"), url = URL.createObjectURL(await api.boardForms.file(path));
@@ -2115,12 +2116,7 @@ async function viewBoardForms() {
         },
         pdf: (f, b) => busy(b, () => download(f, f.pdf_path)).catch(() => {}),
         edit: (f, b) => busy(b, () => download(f, f.edit_path)).catch(() => {}),
-        change: f => boardFormEdit(f),
-        async remove(f) {
-          if (!await confirmBox("Remove this form?", `Board members will no longer see "${f.title}".`, "Remove", true)) return;
-          try { await api.boardForms.remove(f); } catch (e) { return toast(e.message); }
-          await render(); toast("Form removed");
-        }
+        change: f => boardFormEdit(f)
       };
       $$("[data-do]", root).forEach(b => b.onclick = () => act[b.dataset.do](list.find(f => f.id === b.closest("[data-form]").dataset.form), b));
       $("#addForm", root)?.addEventListener("click", () => boardFormEdit(null));
@@ -2135,8 +2131,15 @@ function boardFormEdit(f) {
       <label for="bfp">PDF to fill in or print${keep(f?.pdf_path)}</label><input id="bfp" type="file" accept=".pdf,application/pdf">
       <label for="bfe">Word or Excel version${f?.edit_path ? keep(f.edit_path) : html` <span class="muted">(optional)</span>`}</label><input id="bfe" type="file" accept=".doc,.docx,.xls,.xlsx">
       <div class="hint">Upload blank forms only. Every board member can open them.</div>
-      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">${f ? "Save" : "Add form"}</button></div></form>`,
-    (m, close) => $("#f", m).onsubmit = async e => {
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">${f ? "Save" : "Add form"}</button></div>
+      ${f ? html`<button type="button" class="bf-remove" id="bfRm">Remove this form</button>` : ""}</form>`,
+    (m, close) => {
+      $("#bfRm", m)?.addEventListener("click", async () => {
+        close(); if (!await confirmBox("Remove this form?", `Board members will no longer see "${f.title}".`, "Remove", true)) return;
+        try { await api.boardForms.remove(f); } catch (e) { return toast(e.message); }
+        await render(); toast("Form removed");
+      });
+      $("#f", m).onsubmit = async e => {
       e.preventDefault();
       const title = $("#bft", m).value.trim(), note = $("#bfn", m).value.trim(), pdf = $("#bfp", m).files[0], edit = $("#bfe", m).files[0];
       if (!title) return toast("Give the form a name.");
@@ -2146,6 +2149,7 @@ function boardFormEdit(f) {
       if ([pdf, edit].some(x => x && x.size > 25 * 1024 * 1024)) return toast("That file is too large (max 25 MB).");
       try { await busy(e.submitter, () => api.boardForms.save(f, { title, note, pdf, edit })); } catch { return; }
       close(); await render(); toast(f ? "Form saved" : "Form added");
+      };
     });
 }
 

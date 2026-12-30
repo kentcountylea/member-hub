@@ -788,7 +788,9 @@ export const api = {
   // DEMO board forms: the list is saved in this browser; uploaded files last until the page is reloaded.
   boardForms: {
     files: new Map(),
-    async list() { need(isBoard(), "Board members only."); return wait([...(db.boardForms ||= [{ id: uuid(), title: "Sample form", note: "A made-up example.", pdf_path: "demo/sample.pdf", edit_path: "demo/sample.docx", updated_at: now() }])].sort((a, b) => a.title.localeCompare(b.title))); },
+    async list() { need(isBoard(), "Board members only."); return wait([...(db.boardForms ||= [
+      { id: uuid(), title: "Union Dues Payroll Deduction Authorization", note: "New members fill this in to have dues taken from their pay. It goes to the Payroll Department.", pdf_path: "demo/dues.pdf", edit_path: "demo/dues.docx", updated_at: now() },
+      { id: uuid(), title: "Union Representative Report", note: "Blank paper copy. To type a report in the app, open the IA case and tap Start a rep report.", pdf_path: "demo/report.pdf", edit_path: "demo/report.docx", updated_at: now() }])].sort((a, b) => a.title.localeCompare(b.title))); },
     async save(old, { title, note, pdf, edit }) {
       need(isAdmin(), "Only an administrator can change forms.");
       const f = old ? db.boardForms.find(x => x.id === old.id) : { id: uuid() };
