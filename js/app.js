@@ -560,7 +560,7 @@ function showJoinDetails(panel, code, inv, vals = null) {
           joinMem.clear(); S.wantRequest = false;
           panel.innerHTML = rend(html`<h2>Sent to the board</h2>
             <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>` : r0 === "new_email" ? html`Your number and name match. Because you're using a new email, a board member will confirm it's you first.` : html`We couldn't match employee number <b>${emp}</b> with the name you entered on the union's dues list.`}</p>
-            <p class="muted">We've sent your details to the board. Once they confirm you're a member, they'll text or email you a link to finish joining. Check your Spam or Junk folder too.</p>
+            <p class="muted">We've sent your details to the board. Once they approve you, you'll get an email with a link to set your password, and you're in. Check your Spam or Junk folder too.</p>
             <p class="center small" style="margin-top:14px"><a href="#" id="bk2">Back to sign in</a></p>`);
           $("#bk2", panel).onclick = ev => { ev.preventDefault(); showSignIn(panel); };
           return;
@@ -3051,7 +3051,7 @@ async function viewReps() {
 
 function showRequest(panel) {
   panel.innerHTML = rend(html`<h2 style="margin-top:0">Request an invite</h2>
-    <p class="small muted">For KCSO FOPLC members who don't have an invite code yet. A board member checks each request, then texts or emails you a personal link to create your account.</p>
+    <p class="small muted">For KCSO FOPLC members who don't have an invite code yet. A board member checks each request. Once approved, you get an email with a link to set your password.</p>
     <form id="rf"><label for="rn">Full name</label><input id="rn" required maxlength="120" autocomplete="name">
     <label for="rb">Badge number</label><input id="rb" maxlength="30">
     <label for="re">Email <span class="req">(required)</span></label><input id="re" type="email" required autocomplete="email">
@@ -3066,7 +3066,7 @@ function showRequest(panel) {
     try {
       await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value, ref: S.refBy }));
       api.push.notify("invite_request");
-      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. Check your Spam or Junk folder too. If you don't hear back in a few days, contact a board member.</p>
+      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it. Once approved, you get an email with a link to set your password. Check your Spam or Junk folder too. If you don't hear back in a few days, contact a board member.</p>
         <button class="btn btn-ghost btn-block" id="backIn">Back to sign in</button></div>`);
       $("#backIn", panel).onclick = () => showSignIn(panel);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
@@ -3100,6 +3100,36 @@ function requestCheck(c) {
   if (!x) return html`<div class="req-check small muted">The dues list couldn't be checked. Confirm they're a member yourself.</div>`;
   return html`<div class="req-check"><span class="badge ${x[0]}">${x[1]}</span><div class="small muted">${x[2]}${c.email_matches === true ? " Their email matches the one on file." : c.email_matches === false ? html` <b>Their email is different from the one on file.</b> Call or text them to make sure it's really them.` : ""}</div></div>`;
 }
+// Approve: makes the account and emails them a link to set their password, so nobody has to pass along a code.
+async function approveRequest(btn, r, check) {
+  const person = { name: r.full_name, email: r.email, phone: r.phone || "", badge: r.badge_number || "" };
+  let made;
+  try {
+    made = await busy(btn, () => api.admin.addMember(person));
+    if (made.ask) {
+      if (!await confirmBox(`Check before approving ${r.full_name}`, made.ask.map(k => ADD_ASK[k] || "").filter(Boolean).join(" "), "Approve anyway")) return;
+      made = await busy(btn, () => api.admin.addMember({ ...person, confirm: true }));
+    }
+  } catch (err) {
+    // For example only a first name was typed, or the email service is down: the one-time code still works.
+    return modal(html`<h2>${r.full_name} wasn't added</h2><p>${err.message}</p>
+      <p class="small muted">You can approve them with a one-time code instead, and text or email it to them yourself.</p>
+      <div class="btn-row"><button class="btn btn-ghost" data-close>Not now</button><button class="btn btn-primary" id="apCode">Use a code</button></div>`,
+      (m, close) => { $("#apCode", m).onclick = async e => { const code = await busy(e.currentTarget, () => api.inviteRequests.handle(r.id, true)); close(); await render(); sendMemberInvite(r, code); }; });
+  }
+  if (made.ask) return;
+  // Mark the request approved. That step makes a code they no longer need, so switch it off.
+  try { const code = await api.inviteRequests.handle(r.id, true); if (code) await api.admin.revokeInvite(code); }
+  catch { toast("They're in, but the request may still show as waiting."); }
+  api.push.notify("member_added", made.id).catch(() => {});
+  S.names.set(made.id, { id: made.id, full_name: made.name, role: "member" });
+  await render();
+  const votes = made.on_list || check?.status === "keep";
+  modal(html`<h2>${made.name} is approved</h2>
+    <p>${made.emailed ? html`We emailed <b>${r.email}</b> a link to set their password. Once they do, they're in. It works for 24 hours. Ask them to check Spam or Junk if they don't see it.` : html`<b>Their account is ready, but the email didn't go out.</b> Ask them to open the app, tap <b>Forgot password?</b> and enter ${r.email}.`}</p>
+    <p class="small muted">${votes ? "They can vote." : "They aren't on the dues list, so they can't vote until they are, or until an administrator marks them Keep."}</p>
+    <button class="btn btn-primary btn-block" data-close>Done</button>`);
+}
 async function viewInviteRequests() {
   if (!isBoard()) return { title: "Invite requests", back: true, body: html`<div class="err">Board members only.</div>` };
   const [list, checks] = await Promise.all([api.inviteRequests.list(), api.inviteRequests.checks().catch(() => [])]);
@@ -3107,16 +3137,16 @@ async function viewInviteRequests() {
   const pend = list.filter(r => r.status === "pending"), done = list.filter(r => r.status !== "pending").slice(0, 30);
   return {
     title: "Invite requests", back: true,
-    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Each one is checked against the union's dues list by name, so make sure it's really them before approving. Approving creates a one-time member code for you to text or email.</p>
+    body: html`<p class="small muted">People who asked for an invite from the sign-in screen. Each one is checked against the union's dues list by name, so make sure it's really them before approving. Approving creates their account right away and emails them a link to set their password. You don't have to send anything.</p>
       ${pend.length ? pend.map(r => html`<div class="card"><b>${r.full_name}</b>${r.badge_number ? html` <span class="muted">#${r.badge_number}</span>` : ""}
         <div class="small muted">${r.email}${r.phone ? " · " + r.phone : ""} · ${ago(r.created_at)}</div>${r.note ? html`<div class="small" style="margin-top:4px">${r.note}</div>` : ""}
         <div class="small muted" style="margin-top:4px">${r.referred_by ? html`Came from <b>${nameOf(r.referred_by)}</b>'s QR code or link` : "Came from the poster or sign-in page"}</div>
         ${requestCheck(checkOf.get(r.id))}
-        <div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-danger" data-no="${r.id}">Decline</button><button class="btn btn-sm btn-primary" data-ok="${r.id}">${I.check} Approve & send code</button></div></div>`)
+        <div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-danger" data-no="${r.id}">Decline</button><button class="btn btn-sm btn-primary" data-ok="${r.id}">${I.check} Approve</button></div></div>`)
         : html`<div class="empty">${I.check} No requests waiting.</div>`}
       ${done.length ? html`<div class="section-title"><h2>Handled</h2></div><div class="card"><table class="simple">${done.map(r => html`<tr><td>${r.full_name}<div class="small muted">${r.email}</div></td><td class="small">${r.status === "approved" ? "Approved" : "Declined"}<div class="muted">${r.handled_at ? ago(r.handled_at) : ""}</div></td></tr>`)}</table></div>` : ""}`,
     mount(root) {
-      $$("[data-ok]", root).forEach(b => b.onclick = async () => { const r = list.find(x => x.id === b.dataset.ok); const code = await busy(b, () => api.inviteRequests.handle(r.id, true)); await render(); sendMemberInvite(r, code); });
+      $$("[data-ok]", root).forEach(b => b.onclick = () => approveRequest(b, list.find(x => x.id === b.dataset.ok), checkOf.get(b.dataset.ok)).catch(() => {}));
       $$("[data-no]", root).forEach(b => b.onclick = async () => { const r = list.find(x => x.id === b.dataset.no); if (!await confirmBox(`Decline ${r.full_name}'s request?`, "No email is sent. They can ask a board member directly.", "Decline", true)) return; await api.inviteRequests.handle(r.id, false); render(); });
     }
   };
