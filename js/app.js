@@ -3385,7 +3385,7 @@ async function viewRepReport(caseId, id) {
   const pick = (k, label, opts) => html`<label>${label}</label><div class="seg" data-pick="${k}" role="group" aria-label="${label}">${opts.map(([v, t]) => html`<button type="button" data-v="${v}" class="${D[k] === v ? "on" : ""}" aria-pressed="${D[k] === v}">${t}</button>`)}</div>`;
   const two = (a, b) => html`<div class="row" style="gap:10px;align-items:flex-end"><div class="grow" style="min-width:0">${a}</div><div class="grow" style="min-width:0">${b}</div></div>`;
   const time = (k, label) => html`<label for="r-${k}">${label}</label><div class="row" style="gap:6px"><input id="r-${k}" data-k="${k}" type="time" value="${D[k] || ""}" class="grow" style="min-width:0"><button type="button" class="btn btn-sm btn-ghost" data-now="${k}" style="flex:none">Now</button></div>`;
-  const area = (k, label, h, ph) => html`<label for="r-${k}">${label}</label><textarea id="r-${k}" data-k="${k}" maxlength="${k === "notes" ? 20000 : 6000}" style="min-height:${h}px" placeholder="${ph}">${D[k] || ""}</textarea>`;
+  const area = (k, label, h, ph) => html`<label for="r-${k}">${label}</label><textarea id="r-${k}" data-k="${k}" maxlength="${{ narrative: 30000, notes: 20000 }[k] || 6000}" class="grows" style="min-height:${h}px" placeholder="${ph}">${D[k] || ""}</textarea>`;
   const yn = [["yes", "Yes"], ["no", "No"]], ynText = { yes: "Yes", no: "No" };
   const ro = (k, v) => v ? html`<tr><td class="muted small" style="width:38%">${k}</td><td>${v}</td></tr>` : "";
   const list = (...a) => a.filter(Boolean).join(", ");
@@ -3396,13 +3396,14 @@ async function viewRepReport(caseId, id) {
       ${inp("rep1", "Union Representative")}${inp("rep2", "Second Union Representative")}
       ${inp("sup1", "Supervisors present")}<input data-k="sup2" value="${D.sup2 || ""}" maxlength="200" aria-label="Second supervisor" autocomplete="off" style="margin-top:6px"><input data-k="sup3" value="${D.sup3 || ""}" maxlength="200" aria-label="Third supervisor" autocomplete="off" style="margin-top:6px">
       ${pick("recorded", "Recorded", yn)}${pick("garrity", "Garrity read", yn)}${pick("miranda", "Miranda read", yn)}</div>
-    <div class="card">${area("purpose", "Purpose of meeting", 90, "Why the meeting was called")}${area("notes", "Notes", 220, "What was asked, what was said, anything to follow up on")}${area("discipline", "Discipline", 90, "What was given or proposed. Leave blank if none yet.")}</div>
+    <div class="card">${area("purpose", "Purpose of meeting", 90, "Why the meeting was called")}${area("notes", "Quick notes", 120, "Short notes taken during the meeting")}${area("discipline", "Discipline", 90, "What was given or proposed. Leave blank if none yet.")}</div>
+    <div class="card"><h2 style="margin-top:0">Narrative</h2>${area("narrative", "What happened, in your own words", 360, "Write the full account here: who was there, what was asked, what was said and how it ended.")}</div>
     <div class="card"><h2 style="margin-top:0">Follow-up</h2>${[0, 1, 2].map(i => html`<label for="fs${i}">Next step ${i + 1}</label><input id="fs${i}" data-f="${i}" data-fk="step" maxlength="200" value="${F[i]?.step || ""}" autocomplete="off">
       ${two(html`<input data-f="${i}" data-fk="who" maxlength="100" value="${F[i]?.who || ""}" placeholder="Who is handling it" aria-label="Who is handling step ${i + 1}" autocomplete="off" style="margin-top:6px">`, html`<input data-f="${i}" data-fk="due" type="date" value="${F[i]?.due || ""}" aria-label="Due date for step ${i + 1}">`)}`)}</div>`;
   const read = () => html`<div class="card"><table class="simple">${ro("Employee", D.employee)}${ro("Badge number", D.badge)}${ro("Phone", D.phone)}${ro("Job or assignment", D.job)}${ro("IA number", D.ia_number)}${ro("Grievance number", D.grievance_number)}${ro("Status", { open: "Open", closed: "Closed" }[D.case_status])}
       ${ro("Date", caseDate(D.date))}${ro("Time", [clock12(D.begin), clock12(D.end)].filter(Boolean).join(" to "))}${ro("Location", D.location)}${ro("Union Representative", list(D.rep1, D.rep2))}${ro("Supervisors present", list(D.sup1, D.sup2, D.sup3))}
       ${ro("Recorded", ynText[D.recorded])}${ro("Garrity read", ynText[D.garrity])}${ro("Miranda read", ynText[D.miranda])}</table></div>
-    ${[["Purpose of meeting", D.purpose], ["Notes", D.notes], ["Discipline", D.discipline]].map(([t, v]) => v ? html`<div class="section-title"><h2>${t}</h2></div><div class="card"><div class="body">${text(v)}</div></div>` : "")}
+    ${[["Purpose of meeting", D.purpose], ["Narrative", D.narrative], ["Quick notes", D.notes], ["Discipline", D.discipline]].map(([t, v]) => v ? html`<div class="section-title"><h2>${t}</h2></div><div class="card"><div class="body">${text(v)}</div></div>` : "")}
     ${F.some(f => f?.step || f?.who || f?.due) ? html`<div class="section-title"><h2>Follow-up</h2></div><div class="card list">${F.filter(f => f?.step || f?.who || f?.due).map(f => html`<div class="item"><div class="grow"><b>${f.step || "Next step"}</b><div class="small muted">${[f.who, f.due && "due " + caseDate(f.due)].filter(Boolean).join(" · ")}</div></div></div>`)}</div>` : ""}`;
   return {
     title: "Rep report", back: true,
@@ -3438,7 +3439,7 @@ async function viewRepReport(caseId, id) {
         $("#useSaved", root)?.addEventListener("click", () => { x.stop(); render(); });
         $("#useMine", root)?.addEventListener("click", async e => { x.conflict = false; x.data = local.data; x.dirty = true; if (await busy(e.currentTarget, () => x.flush())) render(); else toast("Couldn't save. Check your signal and try again."); });
         $("#rrFin", root).onclick = async e => {
-          const v = x.data, miss = [["employee", "Employee"], ["date", "Date"], ["begin", "Begin time"], ["end", "End time"], ["location", "Location"], ["rep1", "Union Representative"], ["recorded", "Recorded"], ["garrity", "Garrity read"], ["miranda", "Miranda read"], ["purpose", "Purpose of meeting"]].filter(([k]) => !(v[k] || "").trim()).map(([, t]) => t);
+          const v = x.data, miss = [["employee", "Employee"], ["date", "Date"], ["begin", "Begin time"], ["end", "End time"], ["location", "Location"], ["rep1", "Union Representative"], ["recorded", "Recorded"], ["garrity", "Garrity read"], ["miranda", "Miranda read"], ["purpose", "Purpose of meeting"], ["narrative", "Narrative"]].filter(([k]) => !(v[k] || "").trim()).map(([, t]) => t);
           if (!await confirmBox("Finish this report?", (miss.length ? `Still blank: ${miss.join(", ")}. ` : "") + "It will be locked. You or an administrator can reopen it.", miss.length ? "Finish anyway" : "Finish report")) return;
           let done;
           try {
@@ -3485,11 +3486,11 @@ async function viewRepReport(caseId, id) {
 }
 // After finishing: offer to copy new details to the case. Anything already on the case starts unticked.
 function offerCaseUpdate(c, v) {
-  const rows = [["ia_number", "IA number", v.ia_number], ["grievance_number", "Grievance number", v.grievance_number], ["punishment", "Discipline (Punishment on the case)", v.discipline]]
+  const rows = [["ia_number", "IA number", v.ia_number], ["grievance_number", "Grievance number", v.grievance_number], ["punishment", "Discipline (Punishment on the case)", v.discipline], ...(c.narrative ? [] : [["narrative", "Narrative", v.narrative]])]
     .map(([k, label, val]) => ({ k, label, val: (val || "").trim(), old: (c[k] || "").trim() })).filter(o => o.val && o.val !== o.old);
   if (!rows.length) return;
   modal(html`<h2>Update the case too?</h2><p class="small muted">These are on your report but not on the case. Tick the ones to copy.</p>
-    ${rows.map(o => html`<label class="check" style="align-items:flex-start"><input type="checkbox" value="${o.k}" ${o.old ? "" : "checked"}> <span><b>${o.label}:</b> ${o.val}${o.old ? html`<br><span class="small muted">Replaces: ${o.old}</span>` : ""}</span></label>`)}
+    ${rows.map(o => html`<label class="check" style="align-items:flex-start"><input type="checkbox" value="${o.k}" ${o.old ? "" : "checked"}> <span><b>${o.label}:</b> ${o.val.length > 200 ? o.val.slice(0, 200) + "…" : o.val}${o.old ? html`<br><span class="small muted">Replaces: ${o.old}</span>` : ""}</span></label>`)}
     <div class="btn-row" style="margin-top:14px"><button class="btn btn-ghost" data-close>Leave the case as is</button><button class="btn btn-primary" id="cuGo">Update case</button></div>`,
     (m, close) => $("#cuGo", m).onclick = async e => {
       const f = Object.fromEntries($$("input:checked", m).map(i => [i.value, rows.find(o => o.k === i.value).val])); if (!Object.keys(f).length) return close();

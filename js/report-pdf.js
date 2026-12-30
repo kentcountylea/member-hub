@@ -81,7 +81,8 @@ export async function reportPdf(d, { state, base = "" }) {
   const steps = (d.followups || []).filter(f => f.step || f.who || f.due);
   if (steps.length) steps.forEach(f => line([["Next step", f.step, 273], ["Who is handling it", f.who, 122], ["Due date", f.due, 81]]));
   else { y -= 19; put("None written.", L, y, 11, { color: "0.45 0.45 0.45" }); y -= 4; }
-  block("Notes", d.notes);
+  block("Narrative", d.narrative);
+  if (d.notes) block("Quick notes", d.notes);
 
   const enc = new TextEncoder(), parts = [], at = []; let size = 0;
   const add = x => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); size += b.length; };

@@ -671,3 +671,4 @@ input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-
 .rr-save { position: sticky; top: calc(var(--safe-t) + 60px); z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; margin-bottom: 10px; color: var(--muted); }
 .rr-save:empty { display: none; }
 .rr-save.warn { color: var(--red); border-color: var(--red); font-weight: 600; }
+textarea.grows { field-sizing: content; max-height: none; }
