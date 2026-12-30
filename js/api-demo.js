@@ -725,10 +725,10 @@ export const api = {
       db.voters.forEach(v => { if (v.user_id === id) v.user_id = null; }); save();
     },
     async invites() { return wait(isAdmin() ? db.invites : db.invites.filter(i => i.role === "member")); },
-    async createInvites({ count, people }) {
+    async createInvites({ count, people, days }) {
       need(isBoard(), "Only board members can create invite codes."); need(isAdmin() || (people || []).every(p => (p.role || "member") === "member"), "Only an administrator can invite board members or administrators.");
       const made = [...(people || []).map(p => ({ code: code(), full_name: p.full_name, badge_number: p.badge_number, role: p.role || "member" })), ...Array.from({ length: count || 0 }, () => ({ code: code(), full_name: null, badge_number: null, role: "member" }))]
-        .map(x => ({ ...x, created_at: now(), used_by: null, revoked: false }));
+        .map(x => ({ ...x, created_at: now(), created_by: db.me, expires_at: days ? new Date(Date.now() + days * 864e5).toISOString() : null, used_by: null, revoked: false }));
       db.invites.unshift(...made); log("invites.created", { count: made.length }); save(); return wait(made);
     },
     async revokeInvite(c) { need(isBoard(), "Not allowed"); db.invites.find(i => i.code === c).revoked = true; save(); },

@@ -4881,7 +4881,7 @@ async function viewReferrals() {
   const people = list.filter(r => r.user_id), poster = list.filter(r => !r.user_id);
   return {
     title: "Who's bringing in members", back: true,
-    body: html`<p class="small muted">Someone counts as <b>joined</b> once the board approves them and they create their account. Tap a name to see who they brought in. Only administrators see this.</p>
+    body: html`<p class="small muted">Someone counts as <b>joined</b> once they're approved and create their account. One-time links from board members count as personal invites. Tap a name to see who they brought in. Only administrators see this.</p>
       ${people.length ? people.map((r, i) => row(r, i + 1)) : html`<div class="empty">No one has joined from a member's QR code yet.</div>`}
       ${poster.length ? html`<div class="section-title"><h2>Not tied to a person</h2></div>${poster.map(r => row(r, "—"))}` : ""}`
   };
@@ -4902,17 +4902,41 @@ async function viewQrFull() {
     }
   };
 }
+// Board members: a fresh link for one person. Whoever uses it first is approved without waiting; after that, or after a week, it's dead.
+const ONE_TIME_DAYS = 7;
+function oneTimeLink(i) {
+  modal(html`<h2>One-time link ready</h2>
+      <p class="small muted">Send it to <b>one</b> FOPLC member. They're approved automatically when they create their account. It works once and expires ${fmtDay(i.expires_at)}.</p>
+      <button class="btn btn-primary btn-block" id="otShare">${navigator.share ? "Share the link" : "Copy the invitation"}</button>
+      <button class="btn btn-ghost btn-block" id="otQr" style="margin-top:8px">${I.qr} Show QR code</button>
+      <p class="hint">Inviting someone else? Make a new link for each person.</p>
+      <button class="btn btn-ghost btn-block" data-close style="margin-top:8px">Done</button>`,
+    (m, close) => {
+      $("#otShare", m).onclick = async () => {
+        if (navigator.share) { try { await navigator.share({ text: inviteMessage(i) }); return; } catch (e) { if (e.name === "AbortError") return; } }
+        try { await navigator.clipboard.writeText(inviteMessage(i)); toast("Copied. Paste it into a text or email."); } catch { toast(inviteLink(i.code), 8000); }
+      };
+      $("#otQr", m).onclick = () => { close(); showInviteQr(i, "", ""); };
+    });
+}
 async function viewShare() {
   let ok = true; await loadMyRef(); try { await loadQr(); } catch { ok = false; }
   return {
     title: "Invite a coworker", back: true,
-    body: html`<div class="card center"><h2 style="margin-top:0">Scan to join</h2>
+    body: html`${isBoard() ? html`<div class="card"><h2 style="margin-top:0">Send a one-time link</h2>
+        <p class="small muted">For one person you know is a member. They're approved automatically, with no waiting for the board. Each link works once and expires in ${ONE_TIME_DAYS} days.</p>
+        <button class="btn btn-primary btn-block" id="otMake">Create a one-time link</button></div>
+      <div class="section-title"><h2>For anyone</h2></div>` : ""}
+      <div class="card center"><h2 style="margin-top:0">Scan to join</h2>
         ${ok ? html`<div class="qr-box">${raw(qrSvg(requestLink()))}</div>` : html`<div class="err">Couldn't load the QR code. The buttons below still work.</div>`}
         <p class="small muted" style="margin:12px 0 0">Have them point their phone camera at this. Members on the dues list join with their County employee number. Anyone else asks the board for an invite.</p></div>
-      <button class="btn btn-primary btn-block" id="shLink">${navigator.share ? "Share the link" : "Copy the link"}</button>
+      <button class="btn ${isBoard() ? "btn-ghost" : "btn-primary"} btn-block" id="shLink">${navigator.share ? "Share the link" : "Copy the link"}</button>
       <a class="btn btn-ghost btn-block" style="margin-top:8px" href="flyer/join-poster.pdf" target="_blank" rel="noopener">${I.download} Open the printable poster</a>
       <p class="small muted center" style="margin-top:12px">Share it with KCSO FOPLC members only. This is your own code: administrators can see how many people you brought in. It never expires and any number of people can use it. The poster isn't tied to anyone.</p>`,
     mount(root) {
+      $("#otMake", root)?.addEventListener("click", async e => {
+        try { const [made] = await busy(e.currentTarget, () => api.admin.createInvites({ count: 1, days: ONE_TIME_DAYS })); oneTimeLink(made); } catch {}  // busy() shows the error
+      });
       $("#shLink", root).onclick = async () => {
         if (navigator.share) { try { await navigator.share({ text: shareMessage() }); return; } catch (e) { if (e.name === "AbortError") return; } }
         try { await navigator.clipboard.writeText(shareMessage()); toast("Copied. Paste it into a text or email."); } catch { toast(requestLink()); }
@@ -4921,7 +4945,14 @@ async function viewShare() {
   };
 }
 function inviteMessage(i) {
-  return `You're invited to the ${C.appName}${i.full_name ? `, ${i.full_name.split(" ")[0]}` : ""}.\n\nTap this link to accept and create your account:\n${inviteLink(i.code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap Join, choose "Enter it here" and type: ${i.code}\n\nThis invite works once and is just for you.`;
+  return `You're invited to the ${C.appName}${i.full_name ? `, ${i.full_name.split(" ")[0]}` : ""}.\n\nTap this link to accept and create your account:\n${inviteLink(i.code)}\n\nIf the link doesn't open, go to ${appUrl()}, tap Join, choose "Enter it here" and type: ${i.code}\n\nThis invite works once and is just for you.${i.expires_at ? ` It expires ${fmtDay(i.expires_at)}.` : ""}`;
+}
+const inviteExpired = i => !i.used_by && !!i.expires_at && new Date(i.expires_at) <= new Date();
+// "Sam Taylor · link from Chris G. · used 2h ago"
+function inviteLine(i) {
+  const who = i.full_name || (i.used_by && S.names.has(i.used_by) ? nameOf(i.used_by) : i.used_by ? "New member" : "Anyone (one person)");
+  return [who, i.badge_number && "#" + i.badge_number, i.role !== "member" && roleLabel(i.role), i.created_by && "link from " + nameOf(i.created_by),
+    i.used_at ? "used " + ago(i.used_at) : i.revoked || !i.expires_at ? "" : inviteExpired(i) ? "expired" : "expires in " + until(i.expires_at)].filter(Boolean).join(" · ");
 }
 async function viewAdminInvites() {
   if (!isBoard()) return { title: "Invite codes", back: true, body: html`<div class="err">Board members only.</div>` };
@@ -4950,8 +4981,8 @@ async function viewAdminInvites() {
       <button class="btn btn-primary btn-block" style="margin-top:8px">Create codes</button></form></div>
       <div id="made"></div>
       <div class="seg">${[["unused", "Unused"], ["used", "Used"], ["revoked", "Revoked"]].map(([k, l]) => html`<button data-f="${k}" class="${inviteFilter === k ? "on" : ""}">${l} (${invites.filter(i => k === "unused" ? !i.used_by && !i.revoked : k === "used" ? i.used_by : i.revoked).length})</button>`)}</div>
-      ${list.length ? html`<div class="card"><table class="simple">${list.map(i => html`<tr><td><code class="code">${i.code}</code><div class="small muted">${i.full_name || "Unassigned"}${i.badge_number ? " · #" + i.badge_number : ""}${i.role !== "member" ? " · " + roleLabel(i.role) : ""}${i.used_at ? " · used " + ago(i.used_at) : ""}</div></td>
-          <td style="text-align:right;white-space:nowrap">${inviteFilter === "unused" ? html`<button class="btn btn-sm btn-ghost" data-mail="${i.code}">Send</button> <button class="btn btn-sm btn-danger" data-rev="${i.code}">Revoke</button>` : ""}</td></tr>`)}</table>
+      ${list.length ? html`<div class="card"><table class="simple">${list.map(i => html`<tr><td><code class="code">${i.code}</code><div class="small muted">${inviteLine(i)}</div></td>
+          <td style="text-align:right;white-space:nowrap">${inviteFilter === "unused" ? html`${inviteExpired(i) ? "" : html`<button class="btn btn-sm btn-ghost" data-mail="${i.code}">Send</button>`} <button class="btn btn-sm btn-danger" data-rev="${i.code}">Revoke</button>` : ""}</td></tr>`)}</table>
           ${inviteFilter === "unused" ? html`<button class="btn btn-ghost btn-block" id="csv" style="margin-top:12px">${I.download} Download unused codes (spreadsheet)</button>` : ""}</div>` : html`<div class="empty">None.</div>`}`,
     mount(root) {
       $$("[data-f]", root).forEach(b => b.onclick = () => { inviteFilter = b.dataset.f; render(); });
