@@ -97,6 +97,8 @@ const roleLabel = r => ({ member: "Member", board: "Board", admin: "Admin" }[r] 
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const appUrl = () => location.origin + location.pathname;
+// Shown wherever someone is waiting for one of the app's emails.
+const spamTip = () => html`<p class="small muted">Don't see it? Check your <b>Spam or Junk</b> folder and mark it <b>Not spam</b>.${C.unionGoogle ? html` To keep our emails out of there, save <b>${C.unionGoogle}</b> in your contacts.` : ""}</p>`;
 
 // ---------- state ----------
 const S = { session: null, me: null, names: new Map(), recovery: false, counts: { votes: 0, board: 0, mod: 0 } };
@@ -436,7 +438,7 @@ function showForgot(panel) {
   $("#bk", panel).onclick = e => { e.preventDefault(); showSignIn(panel); };
   $("#f", panel).onsubmit = async e => {
     e.preventDefault();
-    try { await busy(e.submitter, () => api.resetPassword($("#em").value)); $("#msg").innerHTML = rend(html`<div class="ok">If that email has an account, a reset link is on its way. Check your inbox (and spam folder).</div>`); }
+    try { await busy(e.submitter, () => api.resetPassword($("#em").value)); $("#msg").innerHTML = rend(html`<div class="ok">If that email has an account, a reset link is on its way.</div>${spamTip()}`); }
     catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
@@ -556,7 +558,7 @@ function showJoinDetails(panel, code, inv, vals = null) {
           joinMem.clear(); S.wantRequest = false;
           panel.innerHTML = rend(html`<h2>Sent to the board</h2>
             <p>${r0 === "in_use" ? html`An account already uses employee number <b>${emp}</b>. If that's you, go back and sign in, or use <b>Forgot password?</b>` : r0 === "new_email" ? html`Your number and name match. Because you're using a new email, a board member will confirm it's you first.` : html`We couldn't match employee number <b>${emp}</b> with the name you entered on the union's dues list.`}</p>
-            <p class="muted">We've sent your details to the board. Once they confirm you're a member, they'll text or email you a link to finish joining.</p>
+            <p class="muted">We've sent your details to the board. Once they confirm you're a member, they'll text or email you a link to finish joining. Check your Spam or Junk folder too.</p>
             <p class="center small" style="margin-top:14px"><a href="#" id="bk2">Back to sign in</a></p>`);
           $("#bk2", panel).onclick = ev => { ev.preventDefault(); showSignIn(panel); };
           return;
@@ -567,7 +569,7 @@ function showJoinDetails(panel, code, inv, vals = null) {
       }
       const r = await busy(e.submitter, () => api.signUp({ code, employee_id: emp || null, email: $("#em").value, password: $("#p1").value, full_name: $("#nm").value.trim(), preferred_name: $("#pn").value.trim(), phone: $("#mph").value.trim(), badge_number: $("#bd").value.trim(), seniority_date: sd, birth_date: $("#dob").value, job: $("#sjob")?.value || null, ref: S.refBy }));
       if (!r.needsConfirm) setTimeout(() => api.push.notify("new_member", null).catch(() => {}), 1500);
-      if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>`);
+      if (r.needsConfirm) panel.innerHTML = rend(html`<h2>Check your email</h2><p>We sent a confirmation link to <b>${$("#em").value}</b>. Tap it to finish, then sign in.</p>${spamTip()}`);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
   };
 }
@@ -1438,7 +1440,7 @@ async function voteLinkPopup(kind, id) {
   modal(html`<div class="center"><div style="font-size:42px">📬</div><h2>Check your email for your voting link</h2>
     <p>We sent it to <b>${maskEmail(email)}</b>.</p>
     ${note ? html`<p class="small"><b>${note}</b></p>` : ""}
-    <p class="muted small">Open the newest email from KCSO FOPLC and tap <b>Open my ballot</b>, then press your choice again. The link works for 24 hours. Can't find it? Check your spam or junk folder.</p>
+    <p class="muted small">Open the newest email from KCSO FOPLC and tap <b>Open my ballot</b>, then press your choice again. The link works for 24 hours.</p>${spamTip()}
     ${isIOS() && isStandalone() ? html`<p class="muted small">On iPhone the link may open in Safari. That's fine: vote there, or come back to the app afterwards.</p>` : ""}
     ${DEMO ? html`<button class="btn btn-primary btn-block" id="demoOpen">Demo: open the emailed link</button>` : ""}
     <button class="btn btn-ghost btn-block" id="resend" disabled style="margin-top:8px">Send it again (wait 60s)</button>
@@ -2206,7 +2208,7 @@ function viewAbout() {
         <li>Results are hidden from everyone, including the board and administrators, until voting closes. That prevents early influence.</li>
         <li>Once a vote is published, its wording and choices can't be edited. Votes with ballots can't be deleted. Every admin action is recorded in a permanent audit log.</li>
         <li>You get a receipt code to confirm your ballot was counted.</li>
-        <li>To vote, you open a one-time link sent to the email on your account. That proves it's really you and not someone who learned your password. The link works for 24 hours.</li>
+        <li>To vote, you open a one-time link sent to the email on your account. That proves it's really you and not someone who learned your password. The link works for 24 hours. If you don't see it, check your Spam or Junk folder.</li>
       </ol></div>
       <div class="card"><h2>${I.lock} Your privacy</h2>
       <ul style="padding-left:20px;margin:0">
@@ -2991,7 +2993,7 @@ function showRequest(panel) {
     try {
       await busy(e.submitter, () => api.inviteRequests.request({ name: $("#rn").value, badge: $("#rb").value, email: $("#re").value, phone: $("#rp").value, note: $("#rt").value, ref: S.refBy }));
       api.push.notify("invite_request");
-      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. If you don't hear back in a few days, contact a board member.</p>
+      panel.innerHTML = rend(html`<div class="center"><div style="font-size:42px">📨</div><h2>Request sent</h2><p class="muted">A board member will review it, then text or email you a personal link to create your account. Check your Spam or Junk folder too. If you don't hear back in a few days, contact a board member.</p>
         <button class="btn btn-ghost btn-block" id="backIn">Back to sign in</button></div>`);
       $("#backIn", panel).onclick = () => showSignIn(panel);
     } catch (err) { $("#msg").innerHTML = rend(html`<div class="err">${err.message}</div>`); }
@@ -3929,7 +3931,7 @@ async function viewAdminSetup() {
     mount(root) {
       mountDuesImportCard($("#diCard", root));
       $("#mailTest", root).onclick = e => busy(e.currentTarget, () => api.email.test())
-        .then(() => toast("Test email sent to " + maskEmail(S.me.email) + ". Check your inbox and spam folder.", 5000)).catch(err => toast(err.message, 6000));
+        .then(() => toast("Test email sent to " + maskEmail(S.me.email) + ". Check your inbox, and Spam or Junk.", 5000)).catch(err => toast(err.message, 6000));
       $("#vel", root).onchange = async e => {
         const on = e.target.checked;
         if (!await confirmBox(on ? "Require emailed voting links?" : "Turn off emailed voting links?", on ? "Members and board members will need to open a link sent to their email before they can vote. Send yourself a test email first." : "Everyone will be able to vote right after signing in, without an emailed link.", on ? "Turn on" : "Turn off", !on)) { e.target.checked = !on; return; }
@@ -4331,7 +4333,7 @@ async function viewAddMember() {
         api.push.notify("member_added", r.id).catch(() => {});
         S.names.set(r.id, r.name);
         modal(html`<h2>${r.name} was added</h2>
-          <p>${r.emailed ? html`We emailed <b>${person.email}</b> a link to set their password. It works for 24 hours. Ask them to check spam if they don't see it.` : html`<b>The email didn't go out.</b> Open their page and tap <b>Send password reset email</b> to try again.`}</p>
+          <p>${r.emailed ? html`We emailed <b>${person.email}</b> a link to set their password. It works for 24 hours. Ask them to check Spam or Junk if they don't see it.` : html`<b>The email didn't go out.</b> Open their page and tap <b>Send password reset email</b> to try again.`}</p>
           <p class="small muted">${r.on_list ? "They're on the dues list, so they can vote." : r.standing ? "They aren't on the dues list, but they can vote because you marked them in good standing." : "They aren't on the dues list, so they can't vote until they are, or until an administrator marks them Keep."}${r.seniority === "differs" ? " The seniority date you entered doesn't match the seniority list." : ""}</p>
           <div class="btn-row"><button class="btn btn-ghost" id="amMore">Add another</button><button class="btn btn-primary" id="amGo">Open their page</button></div>`,
           (md, close) => { $("#amMore", md).onclick = () => { close(); render(); }; $("#amGo", md).onclick = () => { close(); location.hash = "#/admin/member/" + r.id; }; });
@@ -4389,7 +4391,7 @@ async function viewMember(id) {
       });
       $("#mrs", md)?.addEventListener("click", async () => {
         if (!await confirmBox(`Send ${m.full_name} a password reset email?`, `A link to set a new password goes to ${m.email}. It works for 24 hours. Their current password keeps working until they change it.`, "Send email")) return;
-        try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent"); } catch (e) { toast(e.message); }
+        try { await api.admin.sendReset(m.email); close(); toast("Password reset email sent. Ask them to check Spam or Junk if they don't see it.", 6000); } catch (e) { toast(e.message); }
       });
       $("#mdel", md)?.addEventListener("click", () => { close(); deleteMemberDialog(m); });
       if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(), job = $("#mjob", md).value; await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); if (job !== (m.job || "")) await api.admin.setJob(m.id, job); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
@@ -4446,7 +4448,7 @@ async function editDetailsDialog(m) {
           mail && !mail.told_new && "The notice to the new email didn't go out. Tell them yourself.",
           mail && mail.told_new && m.email && !mail.told_old && "The notice to the old email didn't go out."].filter(Boolean);
         await render(); // closes any open box, so the notes come after it
-        if (notes.length) modal(html`<h2>Saved</h2>${notes.map(t => html`<p>${t}</p>`)}<button class="btn btn-primary btn-block" data-close>OK</button>`); else toast("Details saved");
+        if (notes.length) modal(html`<h2>Saved</h2>${notes.map(t => html`<p>${t}</p>`)}<button class="btn btn-primary btn-block" data-close>OK</button>`); else toast(mail ? "Details saved. If they don't see the email, ask them to check Spam or Junk." : "Details saved", mail ? 6000 : undefined);
       } catch (x) {
         if (!saved) return err(x.message || "Something went wrong.");
         // The other details save first, so only the email is left to try again.
