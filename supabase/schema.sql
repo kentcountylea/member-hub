@@ -1189,7 +1189,8 @@ grant execute on function public.member_signout(uuid) to authenticated;
 
 -- =====================================================================
 -- 11. DISCIPLINE: Internal Affairs cases where a board member represents a member
---     Board members and admins see every case. The assigned Union Rep and admins edit.
+--     The executive board and admins see every case; other board members see only their own.
+--     The assigned Union Rep and admins edit.
 --     Only admins delete. Every change is kept in the case's history.
 -- =====================================================================
 create table if not exists public.ia_cases (
@@ -1242,31 +1243,37 @@ create index if not exists ia_history_case on public.ia_history(case_id, at desc
 
 create or replace function public.try_uuid(p text) returns uuid language plpgsql immutable as $$
 begin return p::uuid; exception when others then return null; end $$;
+-- Who can see a case:
+--   the executive board and administrators see every case;
+--   any other board member sees only a case where they are the Union Rep, created it, were asked
+--   to cover it, wrote a rep report on it, or were the rep and handed it over themselves.
 -- Executive board only cases: seen by the President, Vice President, Secretary and Treasurer,
--- plus the board member who is the rep or was asked to cover it. Everyone else on the board
--- doesn't see them at all (not in lists, counts, calendars or member records).
+-- plus the board member who is the rep, created it or was asked to cover it. Administrators without
+-- one of those titles don't see them at all (not in lists, counts, calendars or member records).
 alter table public.ia_cases add column if not exists exec_only boolean not null default false;
+alter table public.ia_cases add column if not exists handed_over_by uuid[] not null default '{}';
+-- Read from the row itself, so a new or changed row can be checked while it is being saved.
+create or replace function public.can_see_case_row(p_exec boolean, p_rep uuid, p_by uuid, p_id uuid, p_past uuid[]) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_board() then return false; end if;
+  if public.is_exec() or p_rep = auth.uid() or p_by = auth.uid() then return true; end if;
+  if exists (select 1 from public.ia_rep_requests r where r.case_id = p_id and r.user_id = auth.uid()) then return true; end if;
+  if coalesce(p_exec, false) then return false; end if;
+  return public.is_admin() or auth.uid() = any(coalesce(p_past, '{}'))
+    or exists (select 1 from public.ia_reports w where w.case_id = p_id and w.author_id = auth.uid());
+end $$;
 create or replace function public.can_see_case(p_case uuid) returns boolean
 language plpgsql stable security definer set search_path = public as $$
 declare c record;
 begin
   if p_case is null or not public.is_board() then return false; end if;
-  select exec_only, rep_id, created_by into c from public.ia_cases where id = p_case;
+  select exec_only, rep_id, created_by, handed_over_by into c from public.ia_cases where id = p_case;
   if not found then return false; end if;
-  if not c.exec_only or public.is_exec() or c.rep_id = auth.uid() or c.created_by = auth.uid() then return true; end if;
-  return exists (select 1 from public.ia_rep_requests r where r.case_id = p_case and r.user_id = auth.uid());
+  return public.can_see_case_row(c.exec_only, c.rep_id, c.created_by, p_case, c.handed_over_by);
 end $$;
--- Same rule, read from the row itself (used by the ia_cases policies so a new
--- row can be checked while it is being inserted).
-create or replace function public.can_see_case_row(p_exec boolean, p_rep uuid, p_by uuid, p_id uuid) returns boolean
-language plpgsql stable security definer set search_path = public as $$
-begin
-  if not public.is_board() then return false; end if;
-  if not coalesce(p_exec, false) or public.is_exec() or p_rep = auth.uid() or p_by = auth.uid() then return true; end if;
-  return exists (select 1 from public.ia_rep_requests r where r.case_id = p_id and r.user_id = auth.uid());
-end $$;
-revoke all on function public.can_see_case_row(boolean, uuid, uuid, uuid) from public, anon;
-grant execute on function public.can_see_case_row(boolean, uuid, uuid, uuid) to authenticated;
+revoke all on function public.can_see_case_row(boolean, uuid, uuid, uuid, uuid[]) from public, anon;
+grant execute on function public.can_see_case_row(boolean, uuid, uuid, uuid, uuid[]) to authenticated;
 revoke all on function public.can_see_case(uuid) from public, anon;
 grant execute on function public.can_see_case(uuid) to authenticated;
 create or replace function public.can_edit_case(p_case uuid) returns boolean
@@ -1307,11 +1314,14 @@ begin
     new.created_by := auth.uid(); new.created_at := now(); new.updated_by := auth.uid(); new.updated_at := now();
     new.rep_name := coalesce((select full_name from public.profiles where id = new.rep_id), nullif(trim(new.rep_name), ''));
     new.coverage := case when new.rep_id is not null then 'covered' else 'none' end;
-    new.coverage_requested_by := null; new.coverage_requested_at := null;
+    new.coverage_requested_by := null; new.coverage_requested_at := null; new.handed_over_by := '{}';
     return new;
   elsif tg_op = 'UPDATE' then
     new.created_by := old.created_by; new.created_at := old.created_at; new.updated_by := auth.uid(); new.updated_at := now();
+    new.handed_over_by := old.handed_over_by;
     if new.rep_id is distinct from old.rep_id then
+      -- A rep who hands the case over keeps seeing it. One replaced by an administrator doesn't.
+      if old.rep_id = auth.uid() and not old.rep_id = any(old.handed_over_by) then new.handed_over_by := old.handed_over_by || old.rep_id; end if;
       new.rep_name := coalesce((select full_name from public.profiles where id = new.rep_id), nullif(trim(new.rep_name), ''));
     end if;
     if new.rep_id is not null and new.rep_id is distinct from old.rep_id then
@@ -1321,7 +1331,7 @@ begin
     end if;
     o := to_jsonb(old); n := to_jsonb(new);
     for k in select jsonb_object_keys(n) loop
-      if k not in ('updated_at','updated_by','created_at','created_by','id','member_id','rep_id','coverage_requested_by','coverage_requested_at') and (o -> k) is distinct from (n -> k) then
+      if k not in ('updated_at','updated_by','created_at','created_by','id','member_id','rep_id','coverage_requested_by','coverage_requested_at','handed_over_by') and (o -> k) is distinct from (n -> k) then
         ch := ch || jsonb_build_object(k, jsonb_build_array(o -> k, n -> k));
       end if;
     end loop;
@@ -1372,11 +1382,12 @@ drop policy if exists "ia read"   on public.ia_cases;
 drop policy if exists "ia add"    on public.ia_cases;
 drop policy if exists "ia edit"   on public.ia_cases;
 drop policy if exists "ia delete" on public.ia_cases;
-create policy "ia read"   on public.ia_cases for select using (public.can_see_case_row(exec_only, rep_id, created_by, id));
+create policy "ia read"   on public.ia_cases for select using (public.can_see_case_row(exec_only, rep_id, created_by, id, handed_over_by));
 create policy "ia add"    on public.ia_cases for insert with check (public.is_board() and (not exec_only or public.is_exec()));
-create policy "ia edit"   on public.ia_cases for update using (public.can_see_case_row(exec_only, rep_id, created_by, id) and (public.is_admin() or (public.is_board() and rep_id = auth.uid())))
+create policy "ia edit"   on public.ia_cases for update using (public.can_see_case_row(exec_only, rep_id, created_by, id, handed_over_by) and (public.is_admin() or (public.is_board() and rep_id = auth.uid())))
                                             with check (public.is_board());
-create policy "ia delete" on public.ia_cases for delete using (public.can_see_case_row(exec_only, rep_id, created_by, id) and public.is_admin());
+create policy "ia delete" on public.ia_cases for delete using (public.can_see_case_row(exec_only, rep_id, created_by, id, handed_over_by) and public.is_admin());
+drop function if exists public.can_see_case_row(boolean, uuid, uuid, uuid);   -- the older rule, before handed_over_by
 drop policy if exists "ia notes read" on public.ia_notes;
 drop policy if exists "ia notes add"  on public.ia_notes;
 create policy "ia notes read" on public.ia_notes for select using (public.can_see_case(case_id));
@@ -5115,3 +5126,14 @@ create policy "ia reports edit"   on public.ia_reports for update using (public.
                                                          with check (public.can_see_case(case_id) and (author_id = auth.uid() or public.is_admin()));
 -- The writer can delete an unfinished report. Only an administrator can delete a finished one.
 create policy "ia reports remove" on public.ia_reports for delete using (public.can_see_case(case_id) and (public.is_admin() or (author_id = auth.uid() and status = 'draft')));
+
+-- ---------------------------------------------------------------------
+-- 47. BOARD GUIDES: who sees which IA cases, and the Discipline buttons
+-- ---------------------------------------------------------------------
+update public.guides set body = replace(body, '1. **Discipline → + New IA case**. Enter',
+  '1. You see the cases where you are the Union Rep, were asked to cover, or added the case yourself. The executive board and administrators see every case. **Discipline** has buttons to start a rep report, open your cases or find one.
+1. **Discipline → + New IA case**. Enter')
+ where slug like 'board%' and position('**Discipline** has buttons' in body) = 0;
+update public.guides set body = replace(body, 'Check **Executive board only** on a case the rest of the board shouldn''t see. A trustee still sees it only if they are its Union Rep, created it, or were asked to cover the interview.',
+  'Trustees see only the cases where they are the Union Rep, created it, or were asked to cover. Check **Executive board only** to also hide a case from administrators who aren''t on the executive board.')
+ where position('on a case the rest of the board shouldn''t see. A trustee' in body) > 0;

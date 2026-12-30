@@ -262,11 +262,11 @@ A coworker without a code taps **Request an invite** on the sign-in screen and e
 
 **More → Discipline (IA cases)** is for board members and admins only. Regular members can't see it or open it. Each case has the member's name, date, IA number, IA administrator, Union Rep, nature, disposition, punishment, narrative, status (open/closed), grievance details, dated notes and private file attachments (up to 50 MB each).
 
-- Any board member can add a case and read every case.
+- Any board member can add a case. The executive board and administrators see every case. Other board members see only the cases where they're the Union Rep, were asked to cover, added the case or wrote a rep report.
 - The assigned Union Rep and administrators can edit a case, add notes and attach or remove files.
 - Only administrators can delete a case (type DELETE to confirm). A copy of the deleted details stays in the case history.
 - Every change is recorded in the case's **History** with who, when, and the old and new values.
-- **Spreadsheet** downloads the cases on screen. Keep that file private.
+- The Discipline page shows buttons only, never case names. **See all cases** (administrators) has the full list and a spreadsheet download. Keep that file private.
 
 The free plan includes 1 GB of file storage for the whole app. Long audio or video recordings use it up fast; keep big recordings in a private union Google Drive folder and attach only documents.
 

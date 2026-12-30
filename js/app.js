@@ -108,7 +108,8 @@ const realAdmin = () => S.me?.role === "admin";
 const viewAsKey = () => "viewAs:" + (S.me?.id || "");
 // In preview, hide executive-board-only IA cases the way a trustee would see them
 // (they still see a case they're the rep for or were asked to cover).
-const previewHidesCase = (c, reqs = []) => !!(viewAs() && c?.exec_only && c.rep_id !== S.me?.id && !reqs.some(r => r.user_id === S.me?.id));
+// "View app as board member" hides the cases a trustee wouldn't see.
+const previewHidesCase = (c, reqs = []) => !!(viewAs() && c && c.rep_id !== S.me?.id && c.created_by !== S.me?.id && !reqs.some(r => r.user_id === S.me?.id));
 const viewAs = () => { const v = realAdmin() && !DEMO ? localStorage.getItem(viewAsKey()) : null; return v === "member" || v === "board" ? v : null; };
 const effRole = () => viewAs() || S.me?.role;
 const isBoard = () => ["board", "admin"].includes(effRole());
@@ -317,6 +318,7 @@ const ROUTES = [
   [/^#\/security$/, () => viewSecurity()], [/^#\/messages$/, () => viewMessages()], [/^#\/inbox$/, () => viewMessages()], [/^#\/inbox\/new$/, () => viewDmNew()], [/^#\/inbox\/([0-9a-z-]+)$/, m => viewDm(m[1])], [/^#\/boardchat$/, () => viewBoardChat()], [/^#\/boardchat\/new$/, () => viewBoardChat(true)], [/^#\/boardchat\/([0-9a-z-]+)$/, m => viewBoardTopic(m[1])],
   [/^#\/admin\/add$/, () => viewAddMember()], [/^#\/events$/, () => viewEvents()], [/^#\/guides$/, () => viewGuides()], [/^#\/guides\/([^/]+)$/, m => viewGuide(m[1])], [/^#\/library\/(CBA|HR|Bylaws|Seniority|KCSO)$/, m => viewLibrary(m[1])], [/^#\/library\/(CBA|HR|Bylaws|KCSO)\/g\/(.+)$/, m => viewLibGroup(m[1], decodeURIComponent(m[2]))], [/^#\/reps$/, () => viewReps()], [/^#\/admin\/requests$/, () => viewInviteRequests()],
   [/^#\/discipline$/, () => viewDiscipline()], [/^#\/discipline\/new$/, () => viewCaseForm(null)],
+  [/^#\/discipline\/mine$/, () => viewMyCases()], [/^#\/discipline\/find$/, () => viewFindCase()], [/^#\/discipline\/report$/, () => viewReportPick()], [/^#\/discipline\/all$/, () => viewAllCases()],
   [/^#\/discipline\/([^/]+)\/edit$/, m => viewCaseForm(m[1])], [/^#\/discipline\/([^/]+)\/report\/([^/]+)$/, m => viewRepReport(m[1], m[2])], [/^#\/discipline\/([^/]+)$/, m => viewCase(m[1])]
 ];
 const TAB_OF = h => h.startsWith("#/votes") ? "votes" : (h.startsWith("#/board") || h.startsWith("#/ask")) ? "ask" : h.startsWith("#/community") ? "community" : (h === "" || h === "#/" || h.startsWith("#/home")) ? "home" : "more";
@@ -662,7 +664,7 @@ function startupPopup(d) {
     [chat, x => x.last_activity_at, n => `New messages in Board chat (${n} topic${n === 1 ? "" : "s"})`, "💬", "#/boardchat"],
     [votes, x => x.opens_at || x.created_at, n => n === 1 ? `A vote is open: ${votes[0].title}` : `${n} votes are open`, "🗳️", "#/votes"],
     [bv, x => x.created_at, n => `${n} board vote${n === 1 ? "" : "s"} waiting on you`, "🗳️", "#/bvotes"],
-    [ia, x => x.asked_at, n => `${n} IA interview${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} a Union Rep`, "🛡️", "#/discipline"],
+    [ia, x => x.asked_at, n => `${n} IA interview${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} a Union Rep`, "🛡️", "#/discipline/mine"],
     [inv, x => x.created_at, n => `${n} invite request${n === 1 ? "" : "s"} to review`, "🔑", "#/admin/requests"]
   ].filter(g => g[0].length);
   if (!groups.length) return;
@@ -3200,26 +3202,80 @@ function coveragePanel(c, reqs) {
     ${canAsk ? html`<div class="btn-row" style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="askMore">${reqs.length ? "Ask more board members" : "Ask board members to cover"}</button></div>` : ""}</div>`;
 }
 const canEditCase = c => isAdmin() || (isBoard() && (c.rep_id === S.me.id || (!c.rep_id && c.created_by === S.me.id)));
-const confidential = html`<div class="secret-seal">${I.lock}<div><b>Confidential.</b> Only board members and administrators can see these records. Don't share them outside the board.</div></div>`;
-let discFilter = "open", discQuery = "";
+const confidential = html`<div class="secret-seal">${I.lock}<div><b>Confidential.</b> Only people assigned to a case, the executive board and administrators can open it. Don't share anything outside the board.</div></div>`;
+let discFilter = "open", discQuery = "", findQuery = "";
 
+// The Discipline page itself never shows a case or a name. Each button opens its own page.
 async function viewDiscipline() {
   if (!isBoard()) return boardOnlyView("Discipline");
-  const all = (await api.discipline.list()).filter(c => !previewHidesCase(c));
+  findQuery = discQuery = "";
+  const big = (href, label, sub) => html`<a class="big-btn" href="${href}"><b>${label}</b><span>${sub}</span></a>`;
+  return { title: "Discipline", back: true, body: html`${confidential}
+    <div class="big-btns">
+      ${big("#/discipline/new", "New IA case", "Add a case")}
+      ${big("#/discipline/report", "Start a rep report", "For a meeting or interview you sit in on")}
+      ${big("#/discipline/mine", "My cases", "You're the rep, or were asked to cover")}
+      ${big("#/discipline/find", "Find a case", "Search by name or IA number")}</div>
+    ${isAdmin() ? html`<a class="btn btn-ghost btn-block" href="#/discipline/all">See all cases</a><p class="hint center">Only administrators have this button.</p>` : ""}` };
+}
+const caseRow = c => html`<a class="card" href="#/discipline/${c.id}" style="display:block;color:inherit;text-decoration:none">
+  <div class="meta"><span class="badge ${c.status === "open" ? "b-open" : "b-closed"}">${c.status === "open" ? "Open" : "Closed"}</span>${c.exec_only ? html`<span class="badge b-exec">🔒 Exec only</span>` : ""}${c.grievance_filed ? html`<span class="badge b-gold">Grievance</span>` : ""}${!c.rep_id && c.coverage === "requested" ? html`<span class="badge b-rejected">Needs a rep</span>` : ""}<span>${caseDate(c.case_date)}</span></div>
+  <h3 style="margin:6px 0 2px">${c.member_name}</h3>${c.interview_at && new Date(c.interview_at) > new Date() ? html`<div class="small">Interview ${iaWhen(c.interview_at)}</div>` : ""}
+  <div class="small">${c.ia_number ? html`<b>${c.ia_number}</b> · ` : ""}${c.nature || "No nature entered"}</div>
+  <div class="small muted">Rep: ${c.rep_name || "—"}${c.punishment ? " · " + c.punishment : ""}</div></a>`;
+const visibleCases = async () => (await api.discipline.list()).filter(c => !previewHidesCase(c));
+// Mine: I'm the rep, I've been asked and haven't answered, or I added it and nobody has it yet.
+async function myCases() {
+  const [all, asked] = await Promise.all([visibleCases(), api.discipline.myRequests().catch(() => [])]);
+  const ids = new Set(asked.map(r => r.case_id));
+  return all.filter(c => c.rep_id === S.me.id || ids.has(c.id) || (!c.rep_id && !c.rep_name && c.created_by === S.me.id));
+}
+async function viewMyCases() {
+  if (!isBoard()) return boardOnlyView("My cases");
+  const list = await myCases(), open = list.filter(c => c.status === "open"), closed = list.filter(c => c.status !== "open");
+  return { title: "My cases", back: true, body: html`${open.length ? open.map(caseRow) : html`<div class="empty">You have no open cases.</div>`}
+    ${closed.length ? html`<details style="margin-top:14px"><summary class="small muted" style="padding:10px 2px;cursor:pointer">Closed cases (${closed.length})</summary>${closed.map(caseRow)}</details>` : ""}` };
+}
+async function viewReportPick() {
+  if (!isBoard()) return boardOnlyView("Start a rep report");
+  const list = (await myCases()).filter(c => c.status === "open");
+  return { title: "Start a rep report", back: true,
+    body: html`<p class="muted" style="margin-top:0">Which case is it for?</p>
+      ${list.length ? html`<div class="card list">${list.map(c => html`<button class="item" data-rep="${c.id}"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${c.member_name}</b><div class="small muted">${[c.ia_number, c.interview_at && iaWhen(c.interview_at)].filter(Boolean).join(" · ") || c.nature || ""}</div></div>${I.chev}</button>`)}</div>` : html`<div class="empty">You have no open cases.</div>`}
+      <div class="btn-row"><a class="btn btn-ghost grow" href="#/discipline/find">Find another case</a><a class="btn btn-ghost grow" href="#/discipline/new">+ New IA case</a></div>
+      <p class="hint">For another or new case, open it first, then tap <b>+ Start a rep report</b> there.</p>`,
+    mount(root) { $$("[data-rep]", root).forEach(b => b.onclick = async () => { const d = await busy(b, () => api.discipline.get(b.dataset.rep)).catch(() => null); if (d?.case) startRepReport(d, b); }); } };
+}
+async function viewFindCase() {
+  if (!isBoard()) return boardOnlyView("Find a case");
+  const all = await visibleCases(), everything = isAdmin() || isExec();
+  return { title: "Find a case", back: true,
+    body: html`<input type="search" id="fq" placeholder="Name or IA number" aria-label="Name or IA number" autocomplete="off" value="${findQuery}"><div id="fr" style="margin-top:12px" aria-live="polite"></div>`,
+    mount(root) {
+      const q = $("#fq", root), out = $("#fr", root);
+      const paint = () => {
+        findQuery = q.value; const t = q.value.trim().toLowerCase();
+        if (t.length < 3) { out.innerHTML = rend(html`<p class="hint center">Type at least 3 letters or numbers.${everything ? "" : " You can find the cases you're part of."}</p>`); return; }
+        const hits = all.filter(c => [c.member_name, c.ia_number].some(v => (v || "").toLowerCase().includes(t)));
+        out.innerHTML = rend(hits.length ? html`${hits.map(caseRow)}` : html`<div class="empty">No case found.${everything ? "" : " If you should have this case, ask an administrator."}</div>`);
+      };
+      q.oninput = paint; paint(); if (!findQuery) q.focus();
+    } };
+}
+async function viewAllCases() {
+  if (!isBoard()) return boardOnlyView("All cases");
+  if (!isAdmin()) return { title: "All cases", back: true, body: html`<div class="err">Administrators only. Use <a href="#/discipline/find">Find a case</a>.</div>` };
+  const all = await visibleCases();
   const q = discQuery.toLowerCase();
   const list = all.filter(c => (discFilter === "all" || c.status === discFilter) && (!q || [c.member_name, c.ia_number, c.nature, c.disposition, c.punishment, c.rep_name, c.ia_administrator].join(" ").toLowerCase().includes(q)));
   const count = k => all.filter(c => k === "all" || c.status === k).length;
   return {
-    title: "Discipline", back: true,
+    title: "All cases", back: true,
     body: html`${confidential}
-      <div class="btn-row"><a class="btn btn-primary" href="#/discipline/new">+ New IA case</a><button class="btn btn-ghost" id="csv">${I.download} Spreadsheet</button></div>
+      <button class="btn btn-ghost btn-block" id="csv">${I.download} Download as a spreadsheet</button>
       <input type="search" id="dq" placeholder="Search name, IA #, nature, rep…" value="${discQuery}" style="margin:12px 0 8px">
       <div class="seg">${[["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([k, l]) => html`<button data-f="${k}" class="${discFilter === k ? "on" : ""}">${l} (${count(k)})</button>`)}</div>
-      ${list.length ? list.map(c => html`<a class="card" href="#/discipline/${c.id}" style="display:block;color:inherit;text-decoration:none">
-          <div class="meta"><span class="badge ${c.status === "open" ? "b-open" : "b-closed"}">${c.status === "open" ? "Open" : "Closed"}</span>${c.exec_only ? html`<span class="badge b-exec">🔒 Exec only</span>` : ""}${c.grievance_filed ? html`<span class="badge b-gold">Grievance</span>` : ""}${!c.rep_id && c.coverage === "requested" ? html`<span class="badge b-rejected">Needs a rep</span>` : ""}<span>${caseDate(c.case_date)}</span></div>
-          <h3 style="margin:6px 0 2px">${c.member_name}</h3>${c.interview_at && new Date(c.interview_at) > new Date() ? html`<div class="small">Interview ${iaWhen(c.interview_at)}</div>` : ""}
-          <div class="small">${c.ia_number ? html`<b>${c.ia_number}</b> · ` : ""}${c.nature || "No nature entered"}</div>
-          <div class="small muted">Rep: ${c.rep_name || "—"}${c.punishment ? " · " + c.punishment : ""}</div></a>`)
+      ${list.length ? list.map(caseRow)
         : html`<div class="empty">${all.length ? "No cases match." : "No IA cases yet. Tap New IA case to add the first one."}</div>`}`,
     mount(root) {
       $$("[data-f]", root).forEach(b => b.onclick = () => { discFilter = b.dataset.f; render(); });
@@ -3272,7 +3328,7 @@ async function viewCaseForm(id) {
       <label for="cp">Punishment</label><input id="cp" value="${c.punishment || ""}" placeholder="e.g. Written reprimand, 1-day suspension (blank if pending)">
       <label for="cx">Narrative: what happened</label><textarea id="cx" style="min-height:200px">${c.narrative || ""}</textarea>
       ${isExec() ? html`<label class="check" style="font-weight:700"><input type="checkbox" id="cexec" ${c.exec_only ? "checked" : ""}> 🔒 Executive board only</label>
-      <p class="hint exec-note" style="margin:0 0 6px">Only the President, Vice President, Secretary and Treasurer can see this case, plus the rep and anyone asked to cover it. Other board members won't see it anywhere in the app.</p>` : ""}
+      <p class="hint exec-note" style="margin:0 0 6px">Also hides the case from administrators who aren't President, Vice President, Secretary or Treasurer. The rep and anyone asked to cover still see it.</p>` : ""}
       <label for="cs">Status</label><select id="cs"><option value="open" ${c.status === "open" ? "selected" : ""}>Open</option><option value="closed" ${c.status === "closed" ? "selected" : ""}>Closed</option></select>
       <label class="check"><input type="checkbox" id="cg" ${c.grievance_filed ? "checked" : ""}> Grievance / appeal filed</label>
       <div id="gbox" style="${c.grievance_filed ? "" : "display:none"}"><label for="cgn">Grievance number</label><input id="cgn" value="${c.grievance_number || ""}">
@@ -3527,7 +3583,7 @@ async function viewCase(id) {
       ${repReportList(c, d.reports || [])}
       <div class="section-title"><h2>Narrative</h2></div><div class="card"><div class="body">${c.narrative ? text(c.narrative) : html`<span class="muted">None written yet.</span>`}</div></div>
       ${c.grievance_filed ? html`<div class="section-title"><h2>Grievance / appeal</h2></div><div class="card"><table class="simple">${row("grievance_number", c.grievance_number)}${row("grievance_outcome", c.grievance_outcome || "Pending")}</table></div>` : ""}
-      ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. Any board member can add notes and files.</p>`}
+      ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. You can add notes and files.</p>`}
       <div class="section-title"><h2>Notes</h2><span class="small muted">${d.notes.length}</span></div>
       ${d.notes.map(n => html`<div class="card"><div class="meta"><b>${nameOf(n.author_id)}</b><span>·</span><span>${fmtDate(n.created_at)}</span></div><div class="body">${text(n.body)}</div></div>`)}
       ${isBoard() ? html`<form class="card" id="nf"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
@@ -3536,7 +3592,7 @@ async function viewCase(id) {
       ${d.files.length ? html`<div class="card list">${d.files.map(f => html`<div class="item"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.name}</b><div class="small muted">${kb(f.size)} · ${nameOf(f.uploaded_by)} · ${ago(f.created_at)}</div></div>
           <button class="btn btn-sm btn-ghost" data-open="${f.id}">Open</button>${can ? html` <button class="btn btn-sm btn-danger" data-rm="${f.id}">Remove</button>` : ""}</div>`)}</div>` : html`<div class="empty small">No files attached.</div>`}
       ${isBoard() ? html`<label class="btn btn-ghost btn-block" style="margin-top:8px">${I.download} Attach a file (up to 50 MB)<input type="file" id="cfile" multiple hidden></label>
-        <p class="hint">IA notices, letters, PDFs, photos or recordings. Files are stored privately; only board members can open them.</p>` : ""}
+        <p class="hint">IA notices, letters, PDFs, photos or recordings. Files are stored privately; only people who can see this case can open them.</p>` : ""}
       <details class="card" style="margin-top:16px"><summary><b>History</b> <span class="small muted">(${d.history.length} changes)</span></summary>
         <table class="simple" style="margin-top:8px">${d.history.map(h => html`<tr><td class="small nowrap">${fmtDate(h.at)}</td><td class="small"><b>${nameOf(h.actor_id)}</b>: ${histText(h)}
           ${h.action === "edited" ? html`<div class="muted">${Object.entries(h.changes || {}).filter(([k]) => k !== "narrative").map(([k, [o, n]]) => `${CASE_FIELDS[k] || k}: "${o ?? ""}" → "${n ?? ""}"`).join(" · ")}${h.changes?.narrative ? " · Narrative rewritten" : ""}</div>` : ""}</td></tr>`)}</table></details>

@@ -161,7 +161,7 @@ const isBoard = () => ["board", "admin"].includes(me()?.role);
 const execT = t => ["president", "vice president", "secretary", "treasurer", "secretary treasurer"].includes((t || "").replace(/[^A-Za-z]+/g, " ").trim().toLowerCase());
 const demoRef = id => "D" + String(id).replace(/[^a-z0-9]/gi, "").toUpperCase().slice(-7);
 const isExec = () => isBoard() && execT(me()?.title);
-const seeCase = c => !c.exec_only || isExec() || c.rep_id === db.me || c.created_by === db.me || (db.iaReq || []).some(r => r.case_id === c.id && r.user_id === db.me);
+const seeCase = c => (isAdmin() && !c.exec_only) || isExec() || (!c.exec_only && (db.iaReports || []).some(r => r.case_id === c.id && r.author_id === db.me)) || c.rep_id === db.me || c.created_by === db.me || (db.iaReq || []).some(r => r.case_id === c.id && r.user_id === db.me);
 const need = (ok, msg) => { if (!ok) throw new Error(msg); };
 const status = p => (p.closed_early_at || new Date(p.closes_at) <= new Date()) ? "closed" : (new Date(p.opens_at) > new Date() ? "upcoming" : "open");
 const log = (action, details) => db.audit.unshift({ id: Date.now(), at: now(), actor_id: db.me, action, details });
