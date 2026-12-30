@@ -128,7 +128,7 @@ const short = (s: string, n = 140) => (s.length > n ? s.slice(0, n - 1) + "…" 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const { type, id, user: who, person } = await req.json();
+    const { type, id, user: who, person, email: newEmail } = await req.json();
 
     // Someone without an account asked for an invite. The caller isn't signed in, so nothing they send is
     // used: this only runs for a new request that hasn't been announced, and never includes a name.
@@ -210,6 +210,26 @@ Deno.serve(async (req) => {
           "If it expires, open the app and tap \"Forgot password?\" to get a new one."],
         button: { label: "Set my password", url }, foot: "Sent because a board member added you. If you don't know why you got this, reply to this email." }) : 0;
       return json({ id: newId, name: prof?.full_name, on_list: !!prof?.dues_employee_id, standing, seniority: prof?.seniority_check ?? null, emailed: emailed > 0 });
+    }
+    if (type === "change_email") {
+      // An administrator changes someone's email, which is also their sign-in. The database checks who is asking
+      // and the address, then records it. A short notice goes to the old and the new address.
+      if (!isAdmin) return json({ error: "Only an administrator can change an email." }, 403);
+      const email = String(newEmail ?? "").trim().toLowerCase().slice(0, 255);
+      const { data: chk, error: e1 } = await userClient.rpc("member_email_check", { p_id: id, p_email: email });
+      if (e1) return json({ error: e1.message }, 400);
+      const { error: e2 } = await db.auth.admin.updateUserById(id, { email, email_confirm: true });
+      if (e2) { console.error("change_email", e2.message); return json({ error: "The email couldn't be changed. Check it and try again." }, 502); }
+      const { error: e3 } = await userClient.rpc("member_email_finish", { p_id: id, p_email: email });
+      if (e3) { console.error("change_email finish", e3.message); return json({ error: "The sign-in changed, but their page didn't update. Save the same email again." }, 502); }
+      const by = `${me.full_name} from the KCSO FOPLC board`;
+      const toNew = await sendMail([email], { subject: "Your " + MAIL_NAME + " email was changed",
+        lines: ["This is now your sign-in email", `${chk.name}, ${by} changed the email on your ${MAIL_NAME} account to this one.`,
+          "Use this address to sign in from now on. Your password is the same."], foot: "Sent because the email on your account was changed. If you didn't expect this, reply to this email." });
+      const toOld = chk.old ? await sendMail([chk.old], { subject: "Your " + MAIL_NAME + " email was changed",
+        lines: ["Your sign-in email was changed", `${chk.name}, ${by} changed the email on your ${MAIL_NAME} account. This address no longer signs you in. Your password is the same.`,
+          "If you didn't ask for this, reply to this email right away."], foot: "Sent to your old address so your sign-in can't change without you knowing." }) : 0;
+      return json({ ok: true, told_new: toNew > 0, told_old: toOld > 0 });
     }
     if (type === "vote_receipt") {
       // A member just voted in a member vote: confirm it to the email on their account. Never says how they voted.

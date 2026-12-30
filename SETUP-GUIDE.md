@@ -209,6 +209,7 @@ Members are told in **More → How voting & privacy work** that sign-ins, device
 | Load new documents | Admin panel → **Documents** |
 | Approve community posts | More → Admin panel → **Approve posts** |
 | Add a member / lost code | Admin panel → **Invite codes** |
+| Fix a member's name, phone, badge or seniority date | Admin panel → **Members** → tap name → **Edit details** (administrators can also change email, date of birth and employee number) |
 | Someone leaves the unit | Admin panel → **Members & roles** → tap name → uncheck **Active** |
 | Make someone board/admin | Admin panel → **Members & roles** → change Role |
 | Review admin activity | Admin panel → **Audit log** |

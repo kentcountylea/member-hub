@@ -268,6 +268,19 @@ export const api = {
     async setPreferredName(id, name) { check(await sb.rpc("admin_set_preferred_name", { p_id: id, p_name: name || null })); },
     async setJob(id, job) { check(await sb.rpc("admin_set_job", { p_id: id, p_job: job || null })); },
     async updateMember(id, role, active, title) { check(await sb.rpc("update_member", { p_id: id, p_role: role, p_active: active, p_title: title || null })); },
+    // Only the fields given are changed. Returns { changed, seniority, status }.
+    async editDetails(id, changes) { return check(await sb.rpc("member_edit_details", { p_id: id, p_changes: changes })); },
+    async duesPerson(emp) { return check(await sb.rpc("dues_person", { p_emp: emp })); },
+    // The email is also their sign-in, so the server changes both and emails the old and new addresses.
+    async changeEmail(id, email) {
+      const { data, error } = await sb.functions.invoke("notify", { body: { type: "change_email", id, email } });
+      if (error) {
+        let msg = "The email couldn't be changed. Check your signal and try again.";
+        try { const b = await error.context?.json?.(); if (b?.error) msg = b.error; } catch {}
+        throw new Error(friendly(msg));
+      }
+      return data;
+    },
     async deleteMember(id) { check(await sb.rpc("delete_member", { p_id: id })); },
     async record(id) { return check(await sb.rpc("member_record", { p_id: id })); },
     async linkCase(caseId, memberId) { check(await sb.rpc("ia_link_member", { p_case: caseId, p_member: memberId })); },

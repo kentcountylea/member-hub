@@ -4352,6 +4352,7 @@ async function viewMember(id) {
     body: html`<div class="card member-page">
           <p style="margin:0 0 8px"><b class="type-${typeOf(m)}">${typeLabel(m)}</b>${m.title && m.role !== "admin" ? " · " + m.title : ""} · ${m.job || "Job not set"} · <span class="badge ${m.active ? "b-open" : "b-rejected"}">${m.active ? "Active" : "Turned off"}</span></p>
           ${m.preferred_name ? html`<p class="small" style="margin:-6px 0 6px">Goes by <b>${m.preferred_name}</b></p>` : ""}${m.id !== S.me.id && m.active ? contactBtns(m, html`<a class="btn btn-sm btn-primary" href="#/inbox/new" data-dmto="${m.id}">${I.mail} Message</a>`) : ""}<p class="small muted">${m.email || ""}${m.phone ? " · " + m.phone : ""}${m.badge_number ? " · #" + m.badge_number : ""}<br>Joined ${fmtDay(m.created_at)}<br>Seniority date: <b>${m.seniority_date ? fmtDate0(m.seniority_date) : "not entered"}</b>${isAdmin() ? html`<br>Date of birth: <b id="mdob">…</b> <span class="muted">(admins only)</span>` : ""}${m.seniority_check === "matched" ? html` <span class="badge b-open">Matches ${m.seniority_list_name || "list"}</span>` : m.seniority_check === "differs" ? html` <span class="badge b-pending">${m.seniority_list_name || "List"} says ${fmtDate0(m.seniority_list_date)}</span>` : m.seniority_date ? html` <span class="badge b-closed">Not found on lists</span>` : ""}</p>
+          ${isAdmin() || m.role === "member" ? html`<button type="button" class="btn btn-ghost btn-sm" id="medit" style="margin-bottom:4px">Edit details</button>` : ""}
           ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>Membership status</h2><span class="small muted">Admins only</span></div><div id="mstat"><div class="small muted">Loading…</div></div>
           <div class="section-title" style="margin-top:18px"><h2>Account</h2></div><form id="f"><label for="mpn">What they like to be called <span class="muted">(optional)</span></label><input id="mpn" maxlength="60" value="${m.preferred_name || ""}" placeholder="e.g. Bob">
           <label for="mjob">Job</label>${jobSelect("mjob", m.job)}
@@ -4371,6 +4372,7 @@ async function viewMember(id) {
           ${isAdmin() ? html`<div class="section-title" style="margin-top:18px"><h2>IA cases</h2><span class="small muted">Admins only</span></div><div id="mcases"><div class="small muted">Loading…</div></div>` : ""}</div>`,
     mount(md) {
       const close = () => {};
+      $("#medit", md)?.addEventListener("click", e => busy(e.currentTarget, () => editDetailsDialog(m)).catch(() => {}));
       if (isAdmin()) mountMemberStatus($("#mstat", md), { user: m.id }, m.full_name, m);
       if (isAdmin()) api.birthDateOf(m.id).then(d => { const el = $("#mdob"); if (el) el.textContent = d ? fmtDate0(d) : "not entered"; }).catch(() => {});
       const fillTitles = () => {
@@ -4393,6 +4395,65 @@ async function viewMember(id) {
       if ($("#f", md)) $("#f", md).onsubmit = async e => { e.preventDefault(); if ($("#r", md).value === "exec" && !$("#t", md).value) return toast("Pick an executive board title."); const pn = $("#mpn", md).value.trim(), job = $("#mjob", md).value; await busy(e.submitter, async () => { if (pn !== (m.preferred_name || "").trim()) await api.admin.setPreferredName(m.id, pn); if (job !== (m.job || "")) await api.admin.setJob(m.id, job); return api.admin.updateMember(m.id, $("#r", md).value === "exec" ? "board" : $("#r", md).value, $("#a", md).checked, $("#r", md).value === "member" ? "" : $("#t", md).value.trim()); }); close(); toast("Saved"); (await api.directoryNames()).forEach(n => S.names.set(n.id, n)); render(); };
     }
   };
+}
+
+// Fix a member's details. Board members get the basics; administrators also get email, date of birth and employee number.
+const NAME_STATUS = { keep: "Keep", quit: "Quit", retired: "Retired", unknown: "Unknown" };
+async function editDetailsDialog(m) {
+  const A = isAdmin(), dob = A ? await api.birthDateOf(m.id) || "" : "";
+  const was = { full_name: m.full_name || "", phone: m.phone || "", badge_number: m.badge_number || "", seniority_date: (m.seniority_date || "").slice(0, 10),
+    ...(A ? { birth_date: dob.slice(0, 10), employee_id: m.dues_employee_id || "" } : {}) };
+  modal(html`<h2>Edit details</h2><p class="small muted">For ${m.full_name}. Changes are recorded in the audit log.</p>
+    <form id="edf"><label for="edn">Legal name</label><input id="edn" required maxlength="120" autocomplete="off" value="${was.full_name}">
+      <label for="edp">Mobile phone</label><input id="edp" type="tel" maxlength="30" autocomplete="off" value="${was.phone}" placeholder="616-555-0100">
+      <label for="edb">Badge number <span class="muted">(optional)</span></label><input id="edb" maxlength="20" autocomplete="off" value="${was.badge_number}">
+      <label for="eds">Seniority date</label><input id="eds" type="date" min="1960-01-01" value="${was.seniority_date}"><div class="hint">Checked against the seniority list.</div>
+      ${A ? html`<div class="section-title" style="margin-top:18px"><h2>Administrators only</h2></div>
+      <label for="ede">Email</label><input id="ede" type="email" maxlength="254" autocomplete="off" autocapitalize="none" value="${m.email || ""}"><div class="hint">Also how they sign in. If you change it, we email the old and new addresses.</div>
+      <label for="edd">Date of birth</label><input id="edd" type="date" min="1920-01-01" max="${dobMax()}" value="${was.birth_date}">
+      <label for="edi">County employee number</label><input id="edi" maxlength="20" inputmode="numeric" autocomplete="off" value="${was.employee_id}"><div class="hint">Links them to the County dues list, which decides if they can vote.</div>`
+        : html`<p class="hint" style="margin-top:12px">An administrator can change their email, date of birth or employee number.</p>`}
+      <div id="edm" role="alert"></div>
+      <div class="btn-row" style="margin-top:14px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Save</button></div></form>`,
+    (md, close) => { $("#edf", md).onsubmit = async e => {
+      e.preventDefault(); const btn = e.submitter || $("#edf .btn-primary", md), val = id => $(id, md).value.trim(), err = t => { $("#edm", md).innerHTML = rend(html`<div class="err">${t}</div>`); };
+      $("#edm", md).innerHTML = "";
+      const now = { full_name: val("#edn").replace(/\s+/g, " "), phone: val("#edp"), badge_number: val("#edb"), seniority_date: val("#eds"), ...(A ? { birth_date: val("#edd"), employee_id: val("#edi") } : {}) };
+      const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== was[k])), email = A ? val("#ede").toLowerCase() : "";
+      const newEmail = A && email !== (m.email || "").toLowerCase();
+      if (!Object.keys(changes).length && !newEmail) return close();
+      if (newEmail && !email) return err("Their account needs an email to sign in.");
+      let saved = false;
+      try {
+        const ask = [];
+        if (changes.full_name) ask.push(`Their legal name changes to ${now.full_name}. The dues list, seniority list and membership status go by name, so it should match their paystub.`);
+        if (changes.employee_id) {
+          const d = await busy(btn, () => api.admin.duesPerson(now.employee_id));
+          if (!d) return err("That employee number isn't on the current dues list.");
+          if (d.account && d.account.id !== m.id) return err(`${d.account.name}'s account already has that employee number.`);
+          ask.push(`The dues list has employee #${now.employee_id} as ${d.name}${d.unit ? ` (${d.unit})` : ""}. Make sure that's ${now.full_name}.`);
+        } else if ("employee_id" in changes) ask.push("Their employee number is removed, so they may not be able to vote. The next dues list links them again if their name matches.");
+        if (newEmail) ask.push(`They'll sign in with ${email} from now on. Check the spelling. We'll email the old and new addresses.`);
+        if (ask.length && !await confirmBox("Check before saving", ask.map(t => html`<p>${t}</p>`), "Save changes", false, "Go back")) return;
+        let r = null;
+        if (Object.keys(changes).length) { r = await busy(btn, () => api.admin.editDetails(m.id, changes)); saved = true; }
+        let mail = null;
+        if (newEmail) mail = await busy(btn, () => api.admin.changeEmail(m.id, email));
+        close();
+        if (m.id === S.me.id || changes.full_name) await loadMe();
+        const notes = [r?.seniority === "differs" && "Their seniority date doesn't match the seniority list.",
+          r?.status && `Their new name is marked ${NAME_STATUS[r.status]}, so that status now applies to them. Check Membership status.`,
+          mail && !mail.told_new && "The notice to the new email didn't go out. Tell them yourself.",
+          mail && mail.told_new && m.email && !mail.told_old && "The notice to the old email didn't go out."].filter(Boolean);
+        await render(); // closes any open box, so the notes come after it
+        if (notes.length) modal(html`<h2>Saved</h2>${notes.map(t => html`<p>${t}</p>`)}<button class="btn btn-primary btn-block" data-close>OK</button>`); else toast("Details saved");
+      } catch (x) {
+        if (!saved) return err(x.message || "Something went wrong.");
+        // The other details save first, so only the email is left to try again.
+        await render();
+        modal(html`<h2>The email wasn't changed</h2><p>${x.message || "Something went wrong."}</p><p class="muted">Your other changes were saved. Tap Edit details to try the email again.</p><button class="btn btn-primary btn-block" data-close>OK</button>`);
+      }
+    }; });
 }
 
 // Admin-only: a member's IA cases, with tools to link and unlink cases entered by name.

@@ -4841,3 +4841,145 @@ begin
 end $$;
 revoke all on function public.member_set_status(uuid, bigint, text, text) from public, anon;
 grant execute on function public.member_set_status(uuid, bigint, text, text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 44. EDIT DETAILS: fix a member's details from their page
+--     Board members: a regular member's name, phone, badge and seniority date.
+--     Administrators: anyone's, plus email, date of birth and employee number.
+--     Every change is in the audit log. A date of birth is never written there.
+-- ---------------------------------------------------------------------
+-- Changes only the fields given in p_changes: full_name, phone, badge_number, seniority_date, birth_date, employee_id.
+-- All or nothing. Returns {changed, seniority, status}: status = a Keep/Quit/Retired decision the new name now picks up.
+create or replace function public.member_edit_details(p_id uuid, p_changes jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  c jsonb := coalesce(p_changes, '{}'::jsonb); old public.profiles%rowtype; v text; d date; v_log jsonb := '{}'::jsonb; v_adm boolean := public.is_admin();
+  v_st jsonb; v_was text; v_now text; v_sen text; v_status text; v_old_dob date;
+begin
+  if not public.is_board() then raise exception 'Only board members can edit a member''s details.'; end if;
+  select * into old from public.profiles where id = p_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  if not v_adm and old.role <> 'member' then raise exception 'Only an administrator can change board members and administrators.'; end if;
+  if not v_adm and (c ? 'birth_date' or c ? 'employee_id') then raise exception 'Only an administrator can change that.'; end if;
+
+  if c ? 'phone' then
+    v := nullif(trim(coalesce(c->>'phone', '')), '');
+    if v is distinct from old.phone then
+      if length(regexp_replace(coalesce(v, ''), '\D', '', 'g')) not between 10 and 15 or length(v) > 30 then raise exception 'Enter their mobile number, with the area code.'; end if;
+      update public.profiles set phone = v where id = p_id;
+      v_log := v_log || jsonb_build_object('phone', coalesce(old.phone, 'none') || ' → ' || v);
+    end if;
+  end if;
+
+  if c ? 'badge_number' then
+    v := nullif(trim(coalesce(c->>'badge_number', '')), '');
+    if v is distinct from old.badge_number then
+      if length(v) > 20 then raise exception 'That badge number is too long.'; end if;
+      update public.profiles set badge_number = v where id = p_id;
+      v_log := v_log || jsonb_build_object('badge', coalesce(old.badge_number, 'none') || ' → ' || coalesce(v, 'none'));
+    end if;
+  end if;
+
+  if c ? 'employee_id' then
+    v := nullif(trim(coalesce(c->>'employee_id', '')), '');
+    if v is distinct from old.dues_employee_id then
+      if v is not null and not exists (select 1 from public.dues_list where employee_id = v) then raise exception 'That employee number isn''t on the current dues list.'; end if;
+      if v is not null and exists (select 1 from public.profiles where dues_employee_id = v and id <> p_id) then raise exception 'Another account already has that employee number.'; end if;
+      update public.profiles set dues_employee_id = v where id = p_id;
+      v_log := v_log || jsonb_build_object('employee_number', coalesce(old.dues_employee_id, 'none') || ' → ' || coalesce(v, 'none'));
+    end if;
+  end if;
+
+  if c ? 'full_name' then
+    v := regexp_replace(trim(coalesce(c->>'full_name', '')), '\s+', ' ', 'g');
+    if v is distinct from old.full_name then
+      if v !~ '\S\s+\S' or length(v) > 120 then raise exception 'Enter their first and last name.'; end if;
+      -- Keep, Quit and Retired go by name, so a new name must not drop one or pick one up unnoticed.
+      v_was := public.dues_exception_for(old.full_name, old.preferred_name); v_now := public.dues_exception_for(v, old.preferred_name);
+      if not v_adm and (v_was is not null or v_now is not null) then raise exception 'An administrator needs to change this person''s legal name.'; end if;
+      if v_adm then v_st := public.member_status(p_id, null); end if;
+      update public.profiles set full_name = v where id = p_id;
+      v_log := v_log || jsonb_build_object('name', old.full_name || ' → ' || v);
+      if v_was is not null and v_now is distinct from v_was then perform public.member_set_status(p_id, null, v_was, v_st->>'note');
+      elsif v_was is null and v_now is not null then v_status := v_now; end if;
+    end if;
+  end if;
+
+  -- After the name, because the date is compared with the seniority list by name.
+  if c ? 'seniority_date' then
+    d := nullif(trim(coalesce(c->>'seniority_date', '')), '')::date;
+    if d is distinct from old.seniority_date then
+      if d is null or d < date '1960-01-01' or d > (now() at time zone 'America/Detroit')::date then raise exception 'Please enter a valid seniority date.'; end if;
+      v_log := v_log || jsonb_build_object('seniority_date', coalesce(old.seniority_date::text, 'none') || ' → ' || d);
+    end if;
+  else d := old.seniority_date; end if;
+  if d is not null and (v_log ? 'seniority_date' or v_log ? 'name') then v_sen := public.store_seniority(p_id, d); end if;
+
+  if c ? 'birth_date' then
+    d := nullif(trim(coalesce(c->>'birth_date', '')), '')::date;
+    select birth_date into v_old_dob from public.member_private where user_id = p_id;
+    if d is distinct from v_old_dob then
+      if d is null then raise exception 'Please enter a valid date of birth.'; end if;
+      insert into public.member_private(user_id, birth_date) values (p_id, d) on conflict (user_id) do update set birth_date = excluded.birth_date;
+      v_log := v_log || jsonb_build_object('date_of_birth', 'changed');
+    end if;
+  end if;
+
+  if v_log <> '{}'::jsonb then perform public.log_action('member.details', jsonb_build_object('member', old.full_name) || v_log); end if;
+  return jsonb_build_object('changed', v_log <> '{}'::jsonb, 'seniority', v_sen, 'status', v_status);
+end $$;
+revoke all on function public.member_edit_details(uuid, jsonb) from public, anon;
+grant execute on function public.member_edit_details(uuid, jsonb) to authenticated;
+
+-- Whose number is this? Shown to an administrator before they save an employee number.
+create or replace function public.dues_person(p_emp text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare x public.dues_list%rowtype;
+begin
+  if not public.is_admin() then raise exception 'Administrators only.'; end if;
+  select * into x from public.dues_list where employee_id = trim(coalesce(p_emp, ''));
+  if not found then return null; end if;
+  return jsonb_build_object('name', trim(coalesce(x.first_name, '') || ' ' || coalesce(x.last_name, '')), 'unit', x.unit,
+    'account', (select jsonb_build_object('id', p.id, 'name', p.full_name) from public.profiles p where p.dues_employee_id = x.employee_id));
+end $$;
+revoke all on function public.dues_person(text) from public, anon;
+grant execute on function public.dues_person(text) to authenticated;
+
+-- The email is also the sign-in, so the notify function changes it: check here, change the sign-in, then finish here.
+create or replace function public.member_email_check(p_id uuid, p_email text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare p public.profiles%rowtype; v_email text := lower(trim(coalesce(p_email, '')));
+begin
+  if not public.is_admin() then raise exception 'Only an administrator can change an email.'; end if;
+  select * into p from public.profiles where id = p_id;
+  if not found then raise exception 'Member not found.'; end if;
+  -- Changing the email is a way into the account, and this account sees the Security monitor and the backups.
+  if p_id is distinct from auth.uid() and exists (select 1 from public.security_officers where user_id = p_id) then
+    raise exception 'Only the security officer can change their own email.';
+  end if;
+  if v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' or length(v_email) > 254 then raise exception 'Enter a valid email address.'; end if;
+  if v_email = lower(coalesce(p.email, '')) then raise exception 'That''s already their email.'; end if;
+  if exists (select 1 from public.profiles where lower(email) = v_email and id <> p_id) or exists (select 1 from auth.users where lower(email) = v_email and id <> p_id) then
+    raise exception 'Someone already has an account with that email.';
+  end if;
+  if exists (select 1 from public.member_roster r where lower(r.email) = v_email and r.id is distinct from public.roster_for_profile(p_id)) then
+    raise exception 'Someone else on the union''s list has that email.';
+  end if;
+  return jsonb_build_object('name', p.full_name, 'old', p.email);
+end $$;
+revoke all on function public.member_email_check(uuid, text) from public, anon;
+grant execute on function public.member_email_check(uuid, text) to authenticated;
+
+-- Runs only once the sign-in already has the new email, so the two can't drift apart.
+create or replace function public.member_email_finish(p_id uuid, p_email text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r jsonb := public.member_email_check(p_id, p_email); v_email text := lower(trim(p_email)); v_roster bigint := public.roster_for_profile(p_id);
+begin
+  if not exists (select 1 from auth.users where id = p_id and lower(email) = v_email) then raise exception 'The sign-in email hasn''t changed yet.'; end if;
+  update public.profiles set email = v_email where id = p_id;
+  update public.member_roster set email = v_email where id = v_roster and lower(email) = lower(r->>'old');
+  perform public.log_action('member.email', jsonb_build_object('member', r->>'name', 'email', coalesce(r->>'old', 'none') || ' → ' || v_email));
+  return r;
+end $$;
+revoke all on function public.member_email_finish(uuid, text) from public, anon;
+grant execute on function public.member_email_finish(uuid, text) to authenticated;

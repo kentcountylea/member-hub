@@ -692,6 +692,21 @@ export const api = {
       need(!(p.role === "admin" && (role !== "admin" || !active) && db.profiles.filter(x => x.role === "admin" && x.active).length <= 1), "You cannot remove the last administrator.");
       log("member.updated", { member: p.full_name, role: p.role + " → " + role }); Object.assign(p, { role, active, title: role === "member" ? null : title || null }); const dl = (db.board || []).find(b => b.profile_id === id); if (dl) dl.title = p.title; save();
     },
+    async editDetails(id, c) {
+      const p = db.profiles.find(x => x.id === id); need(isBoard() && (isAdmin() || p.role === "member"), "Only an administrator can change board members and administrators.");
+      need(isAdmin() || !("birth_date" in c || "employee_id" in c), "Only an administrator can change that.");
+      if ("full_name" in c) need(/\S\s+\S/.test(c.full_name.trim()), "Enter their first and last name.");
+      if ("phone" in c) need(c.phone.replace(/\D/g, "").length >= 10, "Enter their mobile number, with the area code.");
+      const { employee_id, ...rest } = c; if ("employee_id" in c) rest.dues_employee_id = employee_id || null;
+      log("member.details", { member: p.full_name, ...Object.fromEntries(Object.keys(c).map(k => [k, k === "birth_date" ? "changed" : `${p[k] || "none"} → ${c[k] || "none"}`])) });
+      Object.assign(p, rest); save(); return wait({ changed: true, seniority: null, status: null });
+    },
+    async duesPerson(emp) { return wait({ "10001": { name: "Sample Person", unit: "Law Enforcement", account: null } }[emp] || null); },
+    async changeEmail(id, email) {
+      need(isAdmin(), "Only an administrator can change an email."); const p = db.profiles.find(x => x.id === id);
+      need(!db.profiles.some(x => x.id !== id && x.email?.toLowerCase() === email.toLowerCase()), "Someone already has an account with that email.");
+      log("member.email", { member: p.full_name, email: `${p.email || "none"} → ${email}` }); p.email = email; save(); return wait({ ok: true, told_new: true, told_old: true });
+    },
     async signOutMember(id) { need(isBoard(), "Only board members can do this."); const p = db.profiles.find(x => x.id === id); need(isAdmin() || p.role === "member", "Only an administrator can sign out a board member or administrator."); log("member.signed_out", { member: p.full_name }); save(); return wait(1); },
     async addMember(p) {
       need(isBoard(), "Only board members can add members."); need(/\S\s+\S/.test(p.name.trim()), "Enter their first and last name.");
