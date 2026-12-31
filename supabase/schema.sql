@@ -291,10 +291,6 @@ begin
     if public.employee_join_status(v_emp, v_name) <> 'ok' then
       raise exception 'EMPLOYEE_NO_MATCH: That employee number and name don''t match the union''s dues list.';
     end if;
-    -- A different email from the one on file needs the board's approval (section 38).
-    if not public.employee_email_ok(v_emp, new.email) then
-      raise exception 'EMAIL_DIFFERS: The union has a different email on file for you. Use that email, or ask the board for an invite.';
-    end if;
     if length(regexp_replace(coalesce(new.raw_user_meta_data->>'phone', ''), '\D', '', 'g')) < 10 then
       raise exception 'PHONE_REQUIRED: Please enter your mobile phone number.';
     end if;
@@ -308,6 +304,12 @@ begin
       end if;
     exception when others then null;
     end;
+    -- A different email from the one on file doesn't hold them up. It's recorded, so it can be checked before a vote.
+    if not public.employee_email_ok(v_emp, new.email) then
+      insert into public.audit_log(actor_id, action, details)
+      select new.id, 'member.email_differs', jsonb_build_object('member', v_name, 'employee_number', v_emp, 'joined_with', new.email,
+             'was_on_file', (select string_agg(r.email, ', ') from public.member_roster r where r.employee_id = v_emp and coalesce(trim(r.email), '') <> ''));
+    end if;
     -- Their contact-list row: the email they chose to join with becomes the one on file, so the roster shows them as joined.
     update public.member_roster r set
            email = case when not exists (select 1 from public.member_roster o where o.id <> r.id and lower(o.email) = lower(new.email)) then new.email else r.email end,
@@ -4425,7 +4427,7 @@ grant execute on function public.my_employee_id() to authenticated;
 -- =====================================================================
 -- 38. EMAIL ON FILE WHEN JOINING WITH AN EMPLOYEE NUMBER
 -- If the contact list has a different email for that employee number, they
--- either use the one on file or their details go to the board for approval.
+-- still get in, and the difference is recorded in the audit log.
 -- The email on file is only ever shown partly hidden (j•••@gmail.com); to
 -- use it they type it in full. The sign-up trigger enforces this.
 -- =====================================================================

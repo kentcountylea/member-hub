@@ -131,33 +131,36 @@ Deno.serve(async (req) => {
     const { type, id, user: who, person, email: newEmail } = await req.json();
 
     // Someone without an account asked for an invite. The caller isn't signed in, so nothing they send is
-    // used: this only runs for a new request that hasn't been announced, and never includes a name.
+    // used: this only runs for a new request that hasn't been announced. The alert goes to the board only.
     if (type === "invite_request") {
       const svc = createClient(URL_, SERVICE);
       const { data: fresh, error: e1 } = await svc.from("invite_requests").update({ alerted_at: new Date().toISOString() })
-        .eq("status", "pending").is("alerted_at", null).gt("created_at", new Date(Date.now() - 15 * 60_000).toISOString()).select("id");
+        .eq("status", "pending").is("alerted_at", null).gt("created_at", new Date(Date.now() - 15 * 60_000).toISOString()).select("id, full_name, note");
       if (e1) throw e1;
       if (!fresh?.length) return json({ ok: true });
       // Board members aren't on the dues list: email them their own board link, only at the address on file.
-      let left = fresh.length;
+      const left: { full_name: string; note: string | null }[] = [];
       for (const q of fresh) {
         const { data: b, error: e3 } = await svc.rpc("board_join_claim", { p_request: q.id });
         if (e3) console.error("board_join_claim", e3.message);
-        if (!b) continue;
+        if (!b) { left.push(q); continue; }
         const sent = b.wait || await sendMail([b.email], { subject: "Finish joining the " + MAIL_NAME,
           lines: ["Your board member link", `${b.name}, tap the button to create your ${MAIL_NAME} account. Your board access is already set up, so no one has to approve it.`,
             "The link works once and is just for you. Please don't forward it."],
           button: { label: "Create my account", url: APP_URL + "?join=" + encodeURIComponent(b.code) },
           foot: "Sent because someone asked to join with your name. If it wasn't you, ignore this email and let the board know." }) > 0;
         const { error: e4 } = await svc.rpc("board_join_done", { p_request: q.id, p_code: b.code, p_sent: sent });
-        if (e4) console.error("board_join_done", e4.message); else if (sent) left--;
+        if (e4) console.error("board_join_done", e4.message);
+        if (e4 || !sent) left.push(q);
       }
-      if (!left) return json({ ok: true });
+      if (!left.length) return json({ ok: true });
+      // The name and what's wrong, so the board can decide from the alert.
+      const why = /^Tried to join with employee # \S+: (.+?)\.?$/.exec(left[0].note ?? "")?.[1] ?? "asked to join without an employee number";
       const { count } = await svc.from("invite_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
       const { data: board, error: e2 } = await svc.from("push_subscriptions").select("id, endpoint, p256dh, auth, profiles!inner(role, active)")
         .eq("profiles.active", true).in("profiles.role", ["board", "admin"]);
       if (e2) throw e2;
-      const text = JSON.stringify({ title: "🙋 New request to join", body: (count ?? 1) > 1 ? `${count} people are waiting for board approval.` : "Someone is waiting for board approval.", url: "#/admin/requests", tag: "invite-requests" });
+      const text = JSON.stringify({ title: "🙋 New request to join", body: `${short(left[0].full_name, 60)}: ${short(why, 110)}. Tap to approve or decline.${(count ?? 1) > 1 ? ` ${count} people are waiting.` : ""}`, url: "#/admin/requests", tag: "invite-requests" });
       await Promise.allSettled((board ?? []).map(async (s) => {
         try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, text, { TTL: 60 * 60 * 24 }); }
         catch (e) {
