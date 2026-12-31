@@ -849,6 +849,8 @@ async function viewHome(ws = false) {
           ${tileBtn("#/admin", I.gear, "Admin", reqWaiting.length + (isAdmin() ? pending.length : 0))}
         </div>
       </section>` : "";
+  const nextCard = nextEvent ? html`<a class="card tap row" href="#/events" style="gap:12px"><div class="datebox"><b>${new Date(nextEvent.starts_at).getDate()}</b><span>${new Date(nextEvent.starts_at).toLocaleDateString(undefined, { month: "short" })}</span></div>
+        <div class="grow"><div class="small muted">NEXT EVENT</div><b>${nextEvent.title}</b><div class="small muted">${eventWhen(nextEvent)}${nextEvent.location ? " · " + nextEvent.location : ""}</div></div>${I.chev}</a>` : "";
   return {
     body: ws ? zone : html`
       <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
@@ -875,21 +877,22 @@ async function viewHome(ws = false) {
       </div><div class="home-side">
       <a class="card tap row bg-cta" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
       ${S.counts.surveys ? html`<a class="card tap row" href="#/surveys" style="gap:10px">${I.survey}<div class="grow"><b>A survey is waiting for you</b><div class="small muted">Anonymous · a few minutes</div></div>${I.chev}</a>` : ""}
+      ${nextEvent ? html`<div class="desk-only">${nextCard}</div>` : ""}
+      </div><div class="home-svc">
       <div class="section-title" style="margin-top:14px"><h2>Member services</h2></div>
       <div class="tiles">
-        ${tileBtn("#/directory", I.people, "Board directory")}
-        ${tileBtn("#/docs", I.doc, "Documents")}
+        ${tileBtn("#/directory", I.people, "Board directory", 0, "Call, text or email your board")}
+        ${tileBtn("#/docs", I.doc, "Documents", 0, "Contract, By-Laws and policies")}
         ${tileBtn("#/events", I.cal, "Events")}
-        ${tileBtn("#/card", I.card, "Member card")}
+        ${tileBtn("#/card", I.card, "Member card", 0, "Your card and retirement countdown")}
         ${tileBtn("#/community", I.community, "Message Board")}
         ${isBoard() ? "" : tileBtn("#/messages", I.board, "Messages", dmNew.length)}
-        ${tileBtn("#/reps", I.reps, "Peer Support")}
+        ${tileBtn("#/reps", I.reps, "Peer Support", 0, "Find a peer supporter to talk to")}
         ${tileBtn("#/votes", I.vote, "Votes", S.counts.votes || waiting.length)}
-        ${tileBtn("#/guides", I.life, "What do I do now?")}
-        ${tileBtn("#/qr", I.qr, "Invite QR code")}
+        ${tileBtn("#/guides", I.life, "What do I do now?", 0, "Step-by-step help when something happens")}
+        ${tileBtn("#/qr", I.qr, "Invite QR code", 0, "Help a coworker join")}
       </div>
-      ${nextEvent ? html`<a class="card tap row" href="#/events" style="gap:12px"><div class="datebox"><b>${new Date(nextEvent.starts_at).getDate()}</b><span>${new Date(nextEvent.starts_at).toLocaleDateString(undefined, { month: "short" })}</span></div>
-        <div class="grow"><div class="small muted">NEXT EVENT</div><b>${nextEvent.title}</b><div class="small muted">${eventWhen(nextEvent)}${nextEvent.location ? " · " + nextEvent.location : ""}</div></div>${I.chev}</a>` : ""}
+      <div class="phone-only">${nextCard}</div>
       </div><div class="home-news">
       <div class="section-title"><h2>Announcements</h2>${isBoard() ? html`<button class="btn btn-sm btn-primary" id="newAnn">+ New</button>` : ""}</div>
       ${anns.length ? anns.map(a => html`
@@ -2547,7 +2550,7 @@ async function viewNotifications() {
 // =====================================================================
 //  HOME TILES, EVENTS, RESOURCES, REPS & PEER SUPPORT, INVITE REQUESTS
 // =====================================================================
-const tileBtn = (href, icon, label, n = 0) => html`<a class="tile" href="${href}"><span class="tile-icon">${icon}${n > 0 ? html`<span class="pip">${n}</span>` : ""}</span><span class="tile-label">${label}</span></a>`;
+const tileBtn = (href, icon, label, n = 0, sub = "") => html`<a class="tile" href="${href}"><span class="tile-icon">${icon}${n > 0 ? html`<span class="pip">${n}</span>` : ""}</span><span class="tile-label">${label}${sub ? html`<small class="desk-only">${sub}</small>` : ""}</span></a>`;
 const dayKey = d => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
 const timeOf = d => new Date(d).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function eventWhen(e) {
