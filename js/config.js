@@ -10,6 +10,10 @@ window.APP_CONFIG = {
   // Optional second line, e.g. your unit or lodge name
   unitName: "Fraternal Order of Police Labor Council",
 
+  // Last day of the current contract (year-month-day). Home on a computer counts down to it.
+  // Blank hides the countdown.
+  contractEnds: "2027-12-31",
+
   // Email members can use if they're locked out (shown on the sign-in screen)
   supportEmail: "",
 

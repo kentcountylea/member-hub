@@ -353,7 +353,7 @@ async function render() {
     ? html`<button class="back" id="backBtn" aria-label="Back">${I.back}</button><div class="grow"><div class="t1">${v.title}</div></div>`
     : html`${I.logo}<div class="grow"><div class="t1">${C.appName}</div><div class="t2">${C.unitName}</div></div>${WEB_TITLE[tab] ? html`<h1 class="web-title">${WEB_TITLE[tab]}</h1>` : ""}`);
   $("#backBtn")?.addEventListener("click", () => history.length > 1 ? history.back() : (location.hash = "#/home"));
-  const main = $("#view"); main.innerHTML = rend(v.body); v.mount && v.mount(main);
+  const main = $("#view"); if (tab === "home") introOnce("home"); main.innerHTML = rend(v.body); v.mount && v.mount(main);
   window.scrollTo(0, 0);
   if (/^#\/home$|^#?\/?$/.test(h)) saveHomeCache();
   refreshCounts();
@@ -368,6 +368,44 @@ function paintTabs() {
 // ---------- Website look on computers ----------
 // The same pages, with a menu across the top and a footer. css/app.css shows these only in a wide window
 // with a mouse; phones and tablets keep the bottom buttons.
+// The banner on Home (computers only): what's coming up, open votes, the contract and the member's own card.
+const daysTo = d => { const a = new Date(d), n = new Date(); return Math.round((new Date(a.getFullYear(), a.getMonth(), a.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5); };
+function heroExtras(events, polls) {
+  const now = Date.now(), soon = events.filter(e => new Date(e.ends_at || e.starts_at) >= now), ev = soon.find(e => /meeting/i.test(e.title)) || soon[0];
+  const open = polls.filter(p => p.status === "open"), todo = open.filter(p => !p.my_receipt).sort((a, b) => new Date(a.closes_at) - new Date(b.closes_at))[0];
+  const box = (href, label, big, unit, line, cls = "") => html`<a class="hero-box ${cls}" href="${href}"><span class="hb-label">${label}</span><span class="hb-big">${big}${unit ? html` <small>${unit}</small>` : ""}</span><span class="hb-line">${line}</span></a>`;
+  const evDays = ev && Math.max(0, daysTo(ev.starts_at));
+  const [cy, cm, cd] = (C.contractEnds || "").split("-").map(Number), ends = cy && new Date(cy, cm - 1, cd), left = ends ? daysTo(ends) : -1;
+  const since = /^(\d{4})-(\d{2})-(\d{2})/.exec(S.me.seniority_date || ""), n = new Date();
+  const yrs = since ? n.getFullYear() - since[1] - (n.getMonth() + 1 < +since[2] || (n.getMonth() + 1 === +since[2] && n.getDate() < +since[3]) ? 1 : 0) : null;
+  return html`<div class="hero-live">
+      ${ev ? box("#/events", /meeting/i.test(ev.title) ? "Next meeting" : "Next event", evDays === 0 ? "Today" : evDays, evDays === 0 ? "" : evDays === 1 ? "day" : "days", html`${ev.title}<br>${new Date(ev.starts_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`) : ""}
+      ${todo ? box("#/votes/" + todo.id, html`<i class="hb-dot"></i>Vote open`, html`<span data-ends="${todo.closes_at}">${countdown(todo.closes_at)}</span>`, "left", todo.title, "hot")
+        : open.length ? box("#/votes", "Open votes", "Done", "", "You've voted on everything that's open.") : ""}
+      ${left >= 0 ? box("#/library/CBA", "Our contract", left === 0 ? "Today" : left, left === 0 ? "" : left === 1 ? "day left" : "days left", html`Ends ${ends.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}`) : ""}
+    </div>
+    <a class="hero-card" href="#/card" aria-label="Open my member card"><span class="hc-in">
+      <span class="hc-top">${I.logo}<span><b>${C.shortName}</b><small>${C.unitName}</small></span></span>
+      <span class="hc-who">${photoOf(S.me.avatar_path, S.me.full_name, 52)}<span><b>${S.me.full_name}</b><small>${S.me.title || roleLabel(effRole())}</small></span></span>
+      <span class="hc-facts"><span><small>Badge / ID</small><b>${S.me.badge_number || "—"}</b></span><span><small>Seniority</small><b>${yrs === null || yrs < 0 ? "—" : yrs === 0 ? "First year" : yrs + (yrs === 1 ? " year" : " years")}</b></span></span></span></a>`;
+}
+const countdown = d => { const s = Math.max(0, Math.floor((new Date(d) - Date.now()) / 1000)), p = x => String(x).padStart(2, "0"); return `${s >= 86400 ? Math.floor(s / 86400) + "d " : ""}${p(Math.floor(s / 3600) % 24)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`; };
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+function mountHero(root) {
+  const t = $(".hero-live [data-ends]", root);
+  if (t) { const k = setInterval(() => { if (!t.isConnected) return clearInterval(k); t.textContent = countdown(t.dataset.ends); }, 1000); }
+  const card = $(".hero-card", root);
+  if (!card || calm()) return;
+  // The card leans toward the mouse and the gold shine follows it.
+  card.addEventListener("pointermove", e => { if (e.pointerType !== "mouse") return; const b = card.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
+    card.style.setProperty("--rx", `${(.5 - y) * 12}deg`); card.style.setProperty("--ry", `${(x - .5) * 14}deg`); card.style.setProperty("--mx", `${x * 100}%`); card.style.setProperty("--my", `${y * 100}%`); });
+  card.addEventListener("pointerleave", () => ["--rx", "--ry"].forEach(v => card.style.removeProperty(v)));
+}
+// Sections ease into place once, when the site is first opened, not on every click.
+function introOnce(where) {
+  if (introOnce[where]) return; introOnce[where] = true;
+  app.classList.add("intro"); setTimeout(() => app.classList.remove("intro"), 1600);
+}
 const WEB_TITLE = { votes: "Votes", ask: "Message the board", more: "More" };
 function webNav(h) {
   const on = href => h === href || h.startsWith(href + "/") || (href === "#/home" && /^#?\/?$/.test(h));
@@ -411,6 +449,7 @@ function bindDemo() {
 // =====================================================================
 function renderAuth() {
   const recovering = S.recovery;
+  introOnce("auth");
   app.innerHTML = rend(html`${demoBar()}<div class="auth auth-split">
     <div class="brand">${I.logo}<h1>${C.appName}</h1><p>${C.unitName}</p>
       <div class="auth-about"><p>The members-only site for our union. Sign in to:</p>
@@ -742,7 +781,7 @@ async function viewHome() {
   const pushOff = ["off", "blocked", "install-first"].includes(pst);
   return {
     body: html`
-      <h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>
+      <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
       <div class="home-top">
       ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
       ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
@@ -835,6 +874,7 @@ async function viewHome() {
           ${isBoard() ? html`<div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-pin="${a.id}" data-v="${a.pinned ? "" : "1"}">${a.pinned ? "Unpin" : "Pin to top"}</button><button class="btn btn-sm btn-danger" data-del="${a.id}">Delete</button></div>` : ""}
         </article>`) : html`<div class="empty">No announcements yet.</div>`}</div>`,
     mount(root) {
+      mountHero(root);
       startupPopup({ B, threadsAll, chatAll, chatUnread, polls, bvAll, bvMine, iaAsks, reqs, dmNew });
       $$('.bz-tiles a[href="#/board"]', root).forEach(a => a.addEventListener("click", () => { threadFilter = "waiting"; }));
       const as = $("#annualSched", root);
