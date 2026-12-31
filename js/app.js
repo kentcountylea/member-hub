@@ -79,7 +79,7 @@ function modal(content, mount) {
   w.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${rend(content)}</div>`;
   const close = () => w.remove();
   w.addEventListener("click", e => { if (e.target === w || e.target.closest("[data-close]")) close(); });
-  document.body.appendChild(w); mount && mount(w.firstElementChild, close);
+  document.body.appendChild(w); mount && mount(w.firstElementChild, close); keepForms(w);
   const f = w.querySelector("input,textarea,select"); f && setTimeout(() => f.focus(), 50);
   return close;
 }
@@ -157,7 +157,67 @@ addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredInsta
 const app = document.getElementById("app");
 document.title = C.appName;
 
+// Is there anything on the screen a refresh would wipe out? An open window, a box that was changed, or a report still saving.
+function midWork() {
+  if ($(".modal-wrap") || [...openReports.values()].some(x => x.dirty)) return true;
+  return $$("#view input, #view textarea, #view select, .auth input, .auth textarea, .auth select").some(e => {
+    if (e.type === "search" || e.disabled) return false;
+    if (e.type === "file") return e.files.length > 0;
+    if (/^(checkbox|radio)$/.test(e.type)) return e.checked !== e.defaultChecked;
+    if (e.tagName === "SELECT") { const d = [...e.options].findIndex(o => o.defaultSelected); return e.selectedIndex !== Math.max(d, 0); }
+    return e.value !== e.defaultValue;
+  });
+}
+// A new version is ready: load it only when nothing would be lost. Checked again after each page change and on return.
+let updateReady = false;
+function updateNow() { if (!updateReady) return true; if (midWork()) return false; updateReady = false; location.reload(); return true; }
+
+// Forms marked data-keep hold on to what was typed on this device until it's sent, cancelled or 24 hours old, so
+// a refresh, a closed tab or a sleeping phone loses nothing. Never used for ballots, surveys or passwords.
+const KEEP_MS = 864e5, keepPre = () => `keep:${S.me?.id}:`;
+function keepForms(root) {
+  $$("form[data-keep]", root).forEach(f => {
+    if (!f.dataset.keep || !S.me) return;
+    const key = keepPre() + f.dataset.keep;
+    const isBox = e => /^(checkbox|radio)$/.test(e.type);
+    const fields = () => $$("input, textarea, select", f).filter(e => !/^(password|file|search)$/.test(e.type));
+    const fieldKey = e => e.id || (isBox(e) && e.value !== "on" ? `${e.name || e.type}=${e.value}` : `${e.className}#${fields().filter(o => !o.id && o.className === e.className).indexOf(e)}`);
+    // Button choices count too, such as "Whole board" or "Executive board": bringing back text without them could send it to the wrong people.
+    const segs = () => $$(".seg", f), chosen = g => $$("button", g).findIndex(b => b.classList.contains("on"));
+    const read = () => ({ ...Object.fromEntries(fields().map(e => [fieldKey(e), isBox(e) ? e.checked : e.value])), segs: segs().map(chosen) });
+    const pickSegs = v => segs().forEach((g, i) => { const n = v.segs?.[i]; if (n >= 0 && n !== chosen(g)) $$("button", g)[n]?.click(); });
+    const put = v => fields().forEach(e => { const k = fieldKey(e); if (!(k in v)) return; if (isBox(e)) e.checked = v[k]; else if (e.tagName !== "SELECT" || [...e.options].some(o => o.value === v[k])) e.value = v[k]; });
+    // Set the values, let the form show or hide its extra boxes, then set them again in case that changed any.
+    const fill = v => { pickSegs(v); put(v); fields().filter(e => e.id && (e.tagName === "SELECT" || isBox(e))).forEach(e => e.dispatchEvent(new Event("change", { bubbles: true }))); put(v); };
+    const start = read(), base = f.dataset.keepBase || "";
+    let gone = false, timer = 0;
+    const drop = () => { clearInterval(timer); gone = true; localStorage.removeItem(key); };
+    let old = null; try { old = JSON.parse(localStorage.getItem(key) || "null"); } catch {}
+    if (old && (Date.now() - old.at > KEEP_MS || old.base !== base)) { localStorage.removeItem(key); old = null; }
+    if (old) {
+      fill(old.v);
+      const n = document.createElement("div"); n.className = "kept"; n.setAttribute("role", "status");
+      n.innerHTML = rend(html`<span>We kept what you typed.</span><button type="button">Clear it</button>`);
+      $("button", n).onclick = () => { fill(start); localStorage.removeItem(key); n.remove(); };
+      f.prepend(n);
+    }
+    const save = () => { if (gone) return; try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), base, v: read() })); } catch {} };
+    f.addEventListener("input", save); f.addEventListener("change", e => e.isTrusted && save());
+    f.addEventListener("click", e => { if (e.target.closest("[data-close], a.btn-ghost")) drop(); else if (e.isTrusted && e.target.closest(".seg button")) setTimeout(save); });
+    // Sent: the form leaves the screen once it worked. If sending failed, the form is still there and so is the copy.
+    f.addEventListener("submit", () => { clearInterval(timer); const t0 = Date.now(); timer = setInterval(() => { if (!f.isConnected) drop(); else if (Date.now() - t0 > 20000) clearInterval(timer); }, 50); });
+  });
+}
+function clearKept(mine) {
+  Object.keys(localStorage).filter(k => k.startsWith("keep:")).forEach(k => {
+    let at = 0; try { at = JSON.parse(localStorage.getItem(k)).at; } catch {}
+    if (mine ? k.startsWith(keepPre()) : Date.now() - at > KEEP_MS) localStorage.removeItem(k);
+  });
+}
+
 async function boot() {
+  clearKept();
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") updateNow(); });
   if ("serviceWorker" in navigator) {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register("sw.js").then(reg => {
@@ -167,9 +227,7 @@ async function boot() {
     // A new release took over: reload, unless the person is in the middle of typing.
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (!hadController) return;
-      const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
-      if (typing || $(".modal")) { toast("The app was updated. It will refresh the next time you open it."); document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") location.reload(); }, { once: true }); }
-      else location.reload();
+      updateReady = true; if (!updateNow()) toast("The app was updated. It will refresh when you're done here.");
     });
   }
   // Arriving from the "Set my password" email after a board member added them.
@@ -196,9 +254,15 @@ async function boot() {
   setTimeout(() => { if (!app.querySelector(".auth, .topbar")) app.innerHTML = rend(html`<div class="auth"><div class="brand">${I.logo}<h1>${C.appName}</h1><p>Connecting…</p></div></div>`); }, 1200);
   S.session = await api.init(async (event, session) => {
     if (event === "PASSWORD_RECOVERY") { S.recovery = true; }
-    const was = !!S.session; S.session = session;
+    const was = !!S.session, same = was && S.me && session && S.session.user?.id === session.user?.id; S.session = session;
     if (session) { S.joinCode = null; S.wantRequest = false; joinMem.clear(); }
     if (!session) { S.me = null; localStorage.removeItem(HOME_CACHE); render(); return; }
+    // Coming back to this tab announces "signed in" again for the same person. Leave the screen alone, or typed work is lost.
+    // Only Home is brought up to date, and only when nothing is open or typed.
+    if (event === "SIGNED_IN" && same && !S.recovery) {
+      if (/^(#?\/?|#\/home)$/.test(location.hash) && !midWork()) render(); else refreshCounts();
+      return;
+    }
     if (!was || event === "SIGNED_IN" || event === "USER_UPDATED") { await loadMe(); render(); }
   });
   // Show the last Home screen right away while fresh data loads.
@@ -353,8 +417,9 @@ async function render() {
     ? html`<button class="back" id="backBtn" aria-label="Back">${I.back}</button><div class="grow"><div class="t1">${v.title}</div></div>`
     : html`${I.logo}<div class="grow"><div class="t1">${C.appName}</div><div class="t2">${C.unitName}</div></div>${WEB_TITLE[tab] ? html`<h1 class="web-title">${WEB_TITLE[tab]}</h1>` : ""}`);
   $("#backBtn")?.addEventListener("click", () => history.length > 1 ? history.back() : (location.hash = "#/home"));
-  const main = $("#view"); if (tab === "home") introOnce("home"); main.innerHTML = rend(v.body); v.mount && v.mount(main);
+  const main = $("#view"); if (tab === "home") introOnce("home"); main.innerHTML = rend(v.body); v.mount && v.mount(main); keepForms(main);
   window.scrollTo(0, 0);
+  if (updateReady && updateNow()) return;
   if (/^#\/home$|^#?\/?$/.test(h)) saveHomeCache();
   refreshCounts();
 }
@@ -924,7 +989,7 @@ async function viewHome(ws = false) {
   };
 }
 function newAnnouncement(pre = {}) {
-  modal(html`<h2>${pre.heading || "New announcement"}</h2><form id="f">
+  modal(html`<h2>${pre.heading || "New announcement"}</h2><form id="f" data-keep="${pre.heading || pre.body || pre.title ? "" : "announcement"}">
     <label for="t">Title</label><input id="t" maxlength="200" required value="${pre.title || ""}">
     <label for="b">Message</label><textarea id="b" required style="${pre.body ? "min-height:220px" : ""}">${pre.body || ""}</textarea>
     <label class="check"><input type="checkbox" id="pin"> Pin to top</label>
@@ -1729,7 +1794,7 @@ async function viewDm(id) {
     body: html`<h1 style="margin:0 0 6px;font-size:1.25rem">${t.subject}</h1>
       <div class="secret-seal" style="margin-bottom:10px">${I.lock}<div>${who}</div></div>
       <div class="bc-thread">${t.messages.map(bubble)}</div>
-      <form class="card bc-compose" id="dmf"><textarea id="dmb" required maxlength="5000" rows="3" placeholder="${iSent ? "Write a reply…" : `Reply to ${firstName(S.names.get(t.sender_id) || {}) || "the board"}…`}"></textarea>
+      <form class="card bc-compose" id="dmf" data-keep="dm-${t.id}"><textarea id="dmb" required maxlength="5000" rows="3" placeholder="${iSent ? "Write a reply…" : `Reply to ${firstName(S.names.get(t.sender_id) || {}) || "the board"}…`}"></textarea>
         <button class="btn btn-primary btn-block" style="margin-top:8px">Send</button></form>`,
     mount(root) {
       $$(".bc-msg", root).pop()?.scrollIntoView({ block: "end" });
@@ -1747,7 +1812,7 @@ async function viewDmNew() {
   const groups = [["all", "All members"], ["Road Patrol", "Road Patrol"], ["Dispatch", "Dispatch"], ["Sergeant", "Sergeants"]];
   return {
     title: "Send a message to a Member", back: true,
-    body: html`<form id="dmn" class="card">
+    body: html`<form id="dmn" class="card" data-keep="dm-new-${[...picked].join("-")}">
       <label for="dms">Subject</label><input id="dms" required maxlength="200" placeholder="e.g. Your grievance paperwork">
       <label for="dmt" style="margin-top:10px">Message</label><textarea id="dmt" required maxlength="5000" rows="5" placeholder="Write your message…"></textarea>
       <label style="margin-top:14px">To</label>
@@ -1904,7 +1969,7 @@ async function viewThread(id) {
     title: t.subject, back: true,
     body: html`<div class="meta">${t.status === "closed" ? html`<span class="badge b-closed">Closed</span>` : html`<span class="badge b-open">Open</span>`}${isBoard() ? html`<span>Started by <b>${nameOf(t.member_id)}</b></span>` : ""}${t.to_exec ? execBadge() : html`<span>${I.lock} ${toLabel(t)}</span>`}</div>
       <div class="chat">${messages.map(m => html`<div class="bubble ${m.sender_id === S.me.id ? "mine" : ""}"><div class="who">${m.sender_id === S.me.id ? "You" : nameOf(m.sender_id)}${m.sender_id === S.me.id ? "" : boardTag(m.sender_id)}</div>${text(m.body)}<div class="when">${fmtDate(m.created_at)}</div></div>`)}</div>
-      ${t.status === "open" ? html`<form class="composer" id="rf"><textarea id="rb" placeholder="Write a reply…" required></textarea><button class="btn btn-primary btn-sm" style="min-height:44px">Send</button></form>` : html`<p class="center muted small">This conversation is closed.</p>`}
+      ${t.status === "open" ? html`<form class="composer" id="rf" data-keep="thread-${t.id}"><textarea id="rb" placeholder="Write a reply…" required></textarea><button class="btn btn-primary btn-sm" style="min-height:44px">Send</button></form>` : html`<p class="center muted small">This conversation is closed.</p>`}
       <div class="center" style="margin-top:14px">${isBoard() && t.awaiting_board && t.status === "open" && t.member_id !== S.me.id ? html`<button class="btn btn-sm btn-ghost" id="hd">✓ Handled, no reply needed</button> ` : ""}<button class="btn btn-sm btn-ghost" id="st">${t.status === "open" ? "Mark as resolved / close" : "Reopen conversation"}</button></div>`,
     mount(root) {
       const f = $("#rf", root);
@@ -1942,7 +2007,7 @@ async function viewCommunity() {
 function composePost(parent_id = null) {
   modal(html`<h2>${parent_id ? "Reply" : "New post"}</h2>
     ${isAdmin() ? "" : html`<div class="note small">Your ${parent_id ? "reply" : "post"} will appear after an administrator approves it. Keep it respectful. No confidential case information.</div>`}
-    <form id="f">${parent_id ? "" : html`<label for="t">Title</label><input id="t" maxlength="200" required>`}
+    <form id="f" data-keep="post-${parent_id || "new"}">${parent_id ? "" : html`<label for="t">Title</label><input id="t" maxlength="200" required>`}
     <label for="b">Message</label><textarea id="b" required></textarea>
     <div class="btn-row" style="margin-top:12px"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary">Submit</button></div></form>`,
     (m, close) => $("#f", m).onsubmit = async e => {
@@ -2669,7 +2734,7 @@ function guideHtml(src) {
 }
 // New message to the whole board or one board member. Used by Messages and by the guides.
 async function newBoardMessage(subject = "", toId = "") {
-  const people = await boardRecipients(); modal(html`<h2>Message the board</h2><form id="f">
+  const people = await boardRecipients(); modal(html`<h2>Message the board</h2><form id="f" data-keep="board-msg-${toId}-${subject}">
           <label for="to">Send to</label><select id="to"><option value="">Entire board</option><option value="exec">Executive board (President, Vice President, Secretary, Treasurer)</option>${people.map(b => html`<option value="${b.profile_id}" ${b.profile_id === toId ? "selected" : ""}>${b.name}${b.title ? " – " + b.title : ""}</option>`)}</select>
           <p class="small muted" id="toHint" style="margin:6px 0 0">Every board member will see this.</p>
           <label for="s">Subject</label><input id="s" maxlength="200" required placeholder="e.g. Question about shift bid" value="${subject}">
@@ -3453,7 +3518,7 @@ async function viewCaseForm(id) {
   const members = [...S.names.values()].sort((a, b) => a.full_name.localeCompare(b.full_name));
   return {
     title: id ? "Edit IA case" : "New IA case", back: true,
-    body: html`${confidential}<form class="card" id="cf"><div class="fs"><h2 class="desk-only">1. Member and case</h2>
+    body: html`${confidential}<form class="card" id="cf" data-keep="case-${id || "new"}" data-keep-base="${id ? c.updated_at || "" : ""}"><div class="fs"><h2 class="desk-only">1. Member and case</h2>
       <label for="cm">Member's name</label><input id="cm" list="cml" required maxlength="200" value="${c.member_name || ""}" autocomplete="off">
       <datalist id="cml">${members.map(m => html`<option value="${m.full_name}">`)}</datalist>
       <div class="row" style="gap:10px"><div class="grow"><label for="cd">Date</label><input id="cd" type="date" value="${c.case_date || ""}"></div>
@@ -3565,7 +3630,7 @@ async function clearReportDrafts() {
   await Promise.race([Promise.all([...openReports.values()].filter(x => x.dirty).map(x => x.flush())), new Promise(r => setTimeout(r, 5000))]);
   const keys = Object.keys(localStorage).filter(k => k.startsWith(`repDraft:${S.me?.id}:`));
   if (keys.length && !await confirmBox("Unsaved rep report", "A rep report on this phone hasn't been saved yet. If you sign out now, those changes are lost.", "Sign out anyway", true, "Stay signed in")) return false;
-  [...openReports.values()].forEach(x => x.stop()); keys.forEach(k => localStorage.removeItem(k)); return true;
+  [...openReports.values()].forEach(x => x.stop()); keys.forEach(k => localStorage.removeItem(k)); clearKept(true); return true;
 }
 
 const reportBadge = r => r.status === "finished" ? html`<span class="badge b-closed">Finished</span>` : html`<span class="badge b-open">In progress</span>`;
@@ -3578,7 +3643,7 @@ const repReportList = (c, list) => html`<div class="section-title"><h2>Rep repor
 const RR_STEPS = ["Employee", "Meeting", "What happened", "Follow-up", "Review and finish"];
 const RR_NEED = [["employee", "Employee", 0], ["date", "Date", 1], ["begin", "Begin time", 1], ["end", "End time", 1], ["location", "Location", 1], ["rep1", "Union Representative", 1], ["recorded", "Recorded", 1], ["garrity", "Garrity read", 1], ["miranda", "Miranda read", 1], ["purpose", "Purpose of meeting", 2], ["narrative", "Narrative", 2]];
 const rrBlank = v => RR_NEED.filter(([k]) => !(v[k] || "").trim());
-const rrAt = new Map();
+const rrAt = { get: id => +sessionStorage.getItem("rrAt:" + id) || 0, set: (id, i) => { try { sessionStorage.setItem("rrAt:" + id, i); } catch {} } };
 
 function startRepReport({ case: c, reports = [] }, btn) {
   const at = c.interview_at && !reports.length ? toLocalInput(c.interview_at) : "", me = S.me.full_name;
@@ -3774,7 +3839,7 @@ async function viewCase(id) {
       ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. You can add notes and files.</p>`}
       <div class="section-title"><h2>Notes</h2><span class="small muted">${d.notes.length}</span></div>
       ${d.notes.map(n => html`<div class="card"><div class="meta"><b>${nameOf(n.author_id)}</b><span>·</span><span>${fmtDate(n.created_at)}</span></div><div class="body">${text(n.body)}</div></div>`)}
-      ${isBoard() ? html`<form class="card" id="nf"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
+      ${isBoard() ? html`<form class="card" id="nf" data-keep="case-note-${c.id}"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
         <button class="btn btn-primary btn-block" style="margin-top:8px">Add note</button></form>` : d.notes.length ? "" : html`<div class="empty small">No notes.</div>`}
       </div><div class="cv-side"><div class="section-title"><h2>Files</h2><span class="small muted">${d.files.length}</span></div>
       ${d.files.length ? html`<div class="card list">${d.files.map(f => html`<div class="item"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.name}</b><div class="small muted">${kb(f.size)} · ${nameOf(f.uploaded_by)} · ${ago(f.created_at)}</div></div>
@@ -3878,7 +3943,7 @@ async function viewBoardChat(startNew) {
     mount(root) {
       if (startNew) setTimeout(() => { history.replaceState(null, "", "#/boardchat"); $("#newT", root)?.click(); }, 0);
       $$("[data-bctab]", root).forEach(b => b.onclick = () => { bcTab = b.dataset.bctab; render(); });
-      $("#newT", root).onclick = () => modal(html`<h2>Start a new topic</h2><form id="f">
+      $("#newT", root).onclick = () => modal(html`<h2>Start a new topic</h2><form id="f" data-keep="topic">
           ${exec ? html`<label>Who can see it</label><div class="seg" id="aud"><button type="button" data-aud="board" class="${tab === "board" ? "on" : ""}">Whole board</button><button type="button" data-aud="exec" class="aud-exec ${tab === "exec" ? "on" : ""}">🔒 Executive board only</button></div>` : ""}
           <label>Send a</label>${kindSeg()}
           <label for="tt">Topic</label><input id="tt" required maxlength="200" placeholder="e.g. January meeting agenda">
@@ -3958,7 +4023,7 @@ async function viewBoardTopic(id) {
       ${t.audience === "exec" ? html`<div class="secret-seal exec" style="margin-top:8px">${I.lock}<div><b>Executive board only.</b> President, Vice President, Secretary and Treasurer.</div></div>` : ""}
       <div class="small muted" style="margin:4px 0 10px">Started by ${nameOf(t.created_by)} · ${fmtDay(t.created_at)}${t.muted ? " · You won't get notifications for this topic" : ""}</div>
       <div class="bc-thread" id="bcThread">${t.posts.map(bubble)}</div>
-      <form class="card bc-compose" id="bcf">${kindSeg()}<textarea id="bcb" required maxlength="5000" placeholder="${t.audience === "exec" ? "Write a reply to the executive board…" : "Write a reply to the board…"}" rows="3"></textarea>
+      <form class="card bc-compose" id="bcf" data-keep="topic-${t.id}">${kindSeg()}<textarea id="bcb" required maxlength="5000" placeholder="${t.audience === "exec" ? "Write a reply to the executive board…" : "Write a reply to the board…"}" rows="3"></textarea>
         ${pollFields()}
         <button class="btn btn-primary btn-block" style="margin-top:8px">Send</button></form>
       ${canDelTopic ? html`<button type="button" class="btn btn-ghost btn-block btn-sm" id="delT" style="margin-top:6px">Delete this topic</button>` : ""}`,
