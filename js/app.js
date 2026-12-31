@@ -304,7 +304,7 @@ function demoBar() {
 }
 
 const ROUTES = [
-  [/^#?\/?$/, () => viewHome()], [/^#\/home$/, () => viewHome()],
+  [/^#?\/?$/, () => viewHome()], [/^#\/home$/, () => viewHome()], [/^#\/workspace$/, () => viewWorkspace()],
   [/^#\/bargain$/, () => viewBargain()], [/^#\/bargain\/review$/, () => viewBargainReview()], [/^#\/surveys$/, () => viewSurveys()], [/^#\/surveys\/new$/, () => viewSurveyEdit()], [/^#\/surveys\/(.+)\/edit$/, m => viewSurveyEdit(m[1])], [/^#\/surveys\/(.+)\/results$/, m => viewSurveyResults(m[1])], [/^#\/surveys\/(.+)$/, m => viewSurvey(m[1])],
   [/^#\/elections\/new$/, () => viewElectionNew()], [/^#\/elections\/([\w-]+)$/, m => viewElection(m[1])],
   [/^#\/votes$/, () => viewVotes()], [/^#\/votes\/new$/, () => viewNewPoll()], [/^#\/votes\/(.+)$/, m => viewPoll(m[1])],
@@ -336,7 +336,7 @@ async function render() {
   const h = location.hash || "#/home";
   const route = ROUTES.find(([re]) => re.test(h));
   const tab = TAB_OF(h);
-  app.innerHTML = rend(html`${demoBar()}${previewBar()}${webNav(h)}<header class="topbar" id="top"></header><main id="view" data-page="${h.replace(/^#\/?/, "").split("/")[0] || "home"}"><div class="spinner"></div></main>
+  app.innerHTML = rend(html`${demoBar()}${previewBar()}${webNav(h)}<div class="shell ${inBoardArea(h) ? "has-side" : ""}">${inBoardArea(h) ? boardSide(h) : ""}<div class="pane"><header class="topbar" id="top"></header><main id="view" data-page="${h.replace(/^#\/?/, "").split("/")[0] || "home"}"><div class="spinner"></div></main></div></div>
     ${webFooter()}
     <nav class="tabbar" id="tabs" aria-label="Main">
       <a href="#/home" data-tab="home">${I.home}Home</a><a href="#/votes" data-tab="votes">${I.vote}Votes</a>
@@ -362,7 +362,7 @@ function paintTabs() {
   const set = (tab, n) => { const a = $(`#tabs a[data-tab="${tab}"]`); if (!a) return; a.querySelector(".pip")?.remove(); if (n > 0) a.insertAdjacentHTML("beforeend", `<span class="pip">${n}</span>`); };
   set("votes", S.counts.votes); set("ask", S.counts.board); set("more", S.counts.mod);
   const web = { votes: S.counts.votes, msgs: S.counts.board, bchat: S.counts.bchat, admin: S.counts.mod, board: (S.counts.board || 0) + (S.counts.bchat || 0) + (S.counts.mod || 0) };
-  $$("#webnav [data-n]").forEach(e => { const n = web[e.dataset.n] || 0; e.textContent = n || ""; e.hidden = !n; });
+  $$("#webnav [data-n], #bside [data-n]").forEach(e => { const n = web[e.dataset.n] || 0; e.textContent = n || ""; e.hidden = !n; });
 }
 
 // ---------- Website look on computers ----------
@@ -411,18 +411,40 @@ function webNav(h) {
   const on = href => h === href || h.startsWith(href + "/") || (href === "#/home" && /^#?\/?$/.test(h));
   const link = ([href, label, n]) => html`<a href="${href}" class="${on(href) ? "active" : ""}">${label}${n ? html` <span class="wn-pip" data-n="${n}" hidden></span>` : ""}</a>`;
   const main = [["#/home", "Home"], ["#/votes", "Votes", "votes"], ...(isBoard() ? [] : [["#/messages", "Messages"]]), ["#/community", "Message Board"], ["#/docs", "Documents"], ["#/events", "Events"]];
-  const board = [["#/messages", "Messages", "msgs"], ["#/boardchat", "Board chat", "bchat"], ["#/bvotes", "Board votes"], ["#/discipline", "Discipline"], ["#/forms", "Board forms"], ["#/surveys", "Surveys"], ["#/admin", "Admin", "admin"]];
   const more = [["#/directory", "Board directory"], ["#/reps", "Peer Support"], ["#/guides", "What do I do now?"], ["#/bargain", "2027 Bargaining Priorities"], ["#/decisions", "Board decisions"], ["#/share", "Invite a coworker"], ["#/about", "How voting & privacy work"]];
-  const menu = (label, items, n) => html`<details class="wn-menu"><summary class="${items.some(i => on(i[0])) ? "active" : ""}">${label}${n ? html` <span class="wn-pip" data-n="${n}" hidden></span>` : ""}</summary><div class="wn-drop">${items.map(link)}</div></details>`;
+  const menu = (label, items) => html`<details class="wn-menu"><summary class="${items.some(i => on(i[0])) ? "active" : ""}">${label}</summary><div class="wn-drop">${items.map(link)}</div></details>`;
   return html`<header class="webnav" id="webnav"><div class="wn-in">
     <a class="wn-brand" href="#/home" aria-label="${C.appName} home">${I.logo}<span>${C.appName}</span></a>
-    <nav class="wn-links" aria-label="Site menu">${main.map(link)}${isBoard() ? menu("Board only", board, "board") : ""}${menu("More", more)}</nav>
+    <nav class="wn-links" aria-label="Site menu">${main.map(link)}${isBoard() ? html`<a href="#/workspace" class="wn-board ${inBoardArea(h) ? "active" : ""}">${I.lock} Board <span class="wn-pip" data-n="board" hidden></span></a>` : ""}${menu("More", more)}</nav>
     <details class="wn-menu wn-me"><summary aria-label="My account">${photoOf(S.me.avatar_path, S.me.full_name, 34)}<span>${firstName(S.me)}</span></summary><div class="wn-drop">
       ${[["#/profile", "My profile & password"], ["#/card", "Member card"], ["#/notifications", "Notifications"], ["#/install", "Get the app on your phone"]].map(link)}
       ${realAdmin() && !DEMO ? html`<button type="button" id="wnView">View app as…</button>` : ""}
       ${S.secOfficer && !viewAs() ? link(["#/security", "Security monitor"]) : ""}
       <button type="button" id="wnOut">Sign out</button></div></details>
   </div></header>`;
+}
+// Board workspace (computers only): every board page keeps this menu down the left side.
+const inBoardArea = h => isBoard() && /^#\/(workspace|messages|inbox|board|boardchat|bvotes|discipline|forms|surveys|admin|bargain\/review)(\/|$)/.test(h);
+function boardSide(h) {
+  const under = (...ps) => ps.some(p => h === p || h.startsWith(p + "/"));
+  const item = (href, icon, label, n, on) => html`<a href="${href}" class="${on ? "active" : ""}">${icon}<span>${label}</span>${n ? html`<span class="wn-pip" data-n="${n}" hidden></span>` : ""}</a>`;
+  const sub = (href, label, on = h === href) => html`<a href="${href}" class="bs-sub ${on ? "active" : ""}">${label}</a>`;
+  const D = under("#/discipline");
+  return html`<aside class="bside" id="bside"><nav aria-label="Board menu"><div class="bs-title">${I.lock} Board only</div>
+    ${item("#/workspace", I.home, "Overview", "", under("#/workspace"))}
+    ${item("#/discipline", I.shield, "Discipline", "", D)}
+    ${D ? html`${sub("#/discipline", "My open cases")}${sub("#/discipline/new", "New IA case")}${sub("#/discipline/report", "Write a rep report", /\/report(\/|$)/.test(h))}${sub("#/discipline/find", "Find a case")}${isAdmin() ? sub("#/discipline/all", "All cases") : ""}` : ""}
+    ${item("#/messages", I.mail, "Messages", "msgs", under("#/messages", "#/inbox", "#/board"))}
+    ${item("#/boardchat", I.chat, "Board chat", "bchat", under("#/boardchat"))}
+    ${item("#/bvotes", I.vote, "Board votes", "", under("#/bvotes"))}
+    ${item("#/forms", I.doc, "Board forms", "", under("#/forms"))}
+    ${item("#/surveys", I.survey, "Surveys", "", under("#/surveys", "#/bargain/review"))}
+    ${item("#/admin", I.gear, "Admin", "admin", under("#/admin"))}</nav></aside>`;
+}
+async function viewWorkspace() {
+  if (!isBoard()) return boardOnlyView("Board workspace");
+  const v = await viewHome(true);
+  return { ...v, title: "Board workspace", back: true };
 }
 function webFooter() {
   return html`<footer class="webfoot"><div class="wf-in"><div><b>${C.appName}</b><div>${C.unitName}</div></div>
@@ -744,7 +766,7 @@ function annualMeetingDue(events) {
   if (events.some(e => e.audience !== "board" && /meeting/i.test(e.title || "") && new Date(e.starts_at) >= from && new Date(e.starts_at) < to)) return null;
   return { wed, notice: new Date(y, 1, wed.getDate() - 14) };
 }
-async function viewHome() {
+async function viewHome(ws = false) {
   // Everything Home needs is requested at the same time, so a slow cell signal costs one wait, not eight in a row.
   const B = isBoard(), none = () => [];
   const seenKey = "joinedSeen:" + S.me.id, seenAt = +localStorage.getItem(seenKey) || 0;
@@ -779,28 +801,7 @@ async function viewHome() {
   const showInstall = !isStandalone() && !localStorage.getItem("hideInstall");
   // Shown on Home every time until notifications are on for this phone (no "don't show again").
   const pushOff = ["off", "blocked", "install-first"].includes(pst);
-  return {
-    body: html`
-      <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
-      <div class="home-top">
-      ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
-      ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
-        <div class="btn-row" style="margin-top:12px"><a class="btn btn-sm btn-primary" href="#/install">Show me how</a><button class="btn btn-sm btn-ghost" id="hideInst">Not now</button></div></div>` : ""}
-      ${isBoard() && !S.me.title ? html`<a class="card install tap" href="#/profile"><div class="row"><div class="icon-bubble">${I.user}</div><div class="grow"><b>Finish your Board directory listing</b><div class="small muted">Add your title, phone and contact info so members know how to reach you.</div></div></div></a>` : ""}
-      ${pushOff ? html`<div class="card notif-off"><div class="row"><div class="icon-bubble">${I.bell}</div><div class="grow"><b>Notifications are off</b><div class="small muted">${pst === "install-first" ? "On iPhone, add the app to your home screen first, then turn them on." : pst === "blocked" ? "They're blocked in your " + (matchMedia("(pointer: coarse)").matches ? "phone" : "browser") + " settings. Tap to see how to allow them." : "You won't get an alert when a vote opens or the board replies."}</div></div></div>
-        ${pst === "off" ? html`<button class="btn btn-primary btn-block" id="homePush" style="margin-top:10px">${I.bell} Turn on notifications</button>` : html`<a class="btn btn-primary btn-block" href="#/setup" style="margin-top:10px">Show me how</a>`}</div>` : ""}
-      ${iaRep.map(r => r.rep_name ? html`<div class="card ia-rep-card covered"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
-          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Your Union Rep: ${r.rep_name}</b>
-          <div class="small muted">They'll be with you for the interview. Don't answer IA questions until they're there.</div>
-          ${r.rep_phone ? html`<div class="btn-row" style="margin-top:10px"><a class="btn btn-sm btn-primary" href="${telHref(r.rep_phone)}">${I.phone} Call</a><a class="btn btn-sm btn-ghost" href="${smsHref(r.rep_phone)}">💬 Text</a></div>` : ""}</div></div></div>`
-        : html`<div class="card ia-rep-card"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
-          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Request sent. Finding your Union Rep…</b>
-          <div class="small muted">The executive board was notified. You'll get a notification with your rep's name. If the interview is soon, call a board member from the <a href="#/directory">Board directory</a>.</div></div></div></div>`)}
-      ${B ? "" : html`<button class="card tap row ia-get-rep" id="iaGetRep"><div class="icon-bubble">${I.shield}</div><div class="grow" style="text-align:left"><b>Notified of an IA?</b><div class="small muted">Get a Union Rep. The executive board is notified right away.</div></div>${I.chev}</button>`}
-      ${!B && dmNew.length ? html`<a class="card tap row dm-card" href="${dmNew.length === 1 ? "#/inbox/" + dmNew[0].id : "#/messages"}"><div class="icon-bubble">✉️</div><div class="grow"><b>${dmNew.length === 1 ? "New message from the board" : dmNew.length + " new messages from the board"}</b><div class="small muted">${dmNew.length === 1 ? dmNew[0].subject : "Tap to read them"}</div></div>${I.chev}</a>` : ""}
-      ${waiting.map(p => html`<div class="card callout"><div class="small" style="opacity:.8">VOTE OPEN · closes in ${until(p.closes_at)}</div><h2 style="margin:6px 0 12px">${p.title}</h2><a class="btn btn-sm" href="#/votes/${p.id}">Cast your secret ballot</a></div>`)}
-      ${liveEls.map(liveResultsCard)}
-      ${isBoard() ? html`<section class="board-zone" aria-label="Board only">
+  const zone = isBoard() ? html`<section class="board-zone" aria-label="Board only">
         <div class="board-zone-head">${I.lock}<b>Board only</b><span class="grow">Visible to board members and administrators</span></div>
         ${(() => { const a = annualMeetingDue(events); return a ? html`<div class="card annual-due"><div class="row" style="gap:10px;align-items:flex-start"><span class="annual-ico">🗓️</span><div class="grow">
           <span class="badge b-exec">🔒 Executive board only</span>
@@ -817,6 +818,7 @@ async function viewHome() {
               <span class="when">${ago(t.last_activity_at)}</span></a>`)
             : ""}
         </div>` : ""}
+        ${ws ? html`<div class="bw-quick desk-only"><a class="btn btn-primary" href="#/discipline/report">${I.doc} Write a rep report</a><a class="btn btn-ghost" href="#/discipline/new">+ New IA case</a><a class="btn btn-ghost" href="#/boardchat/new">+ Board chat topic</a></div>` : ""}
         <div class="bz-stats">
           <a href="#bz-needs" data-jump class="${needCount ? "hot" : ""}"><b>${needCount}</b><span>Need response</span></a>
           <a href="#/discipline"><b>${openCases}</b><span>Open IA cases</span></a>
@@ -846,7 +848,30 @@ async function viewHome() {
           ${tileBtn("#/forms", I.doc, "Board forms")}
           ${tileBtn("#/admin", I.gear, "Admin", reqWaiting.length + (isAdmin() ? pending.length : 0))}
         </div>
-      </section>` : ""}
+      </section>` : "";
+  return {
+    body: ws ? zone : html`
+      <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
+      <div class="home-top">
+      ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
+      ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
+        <div class="btn-row" style="margin-top:12px"><a class="btn btn-sm btn-primary" href="#/install">Show me how</a><button class="btn btn-sm btn-ghost" id="hideInst">Not now</button></div></div>` : ""}
+      ${isBoard() && !S.me.title ? html`<a class="card install tap" href="#/profile"><div class="row"><div class="icon-bubble">${I.user}</div><div class="grow"><b>Finish your Board directory listing</b><div class="small muted">Add your title, phone and contact info so members know how to reach you.</div></div></div></a>` : ""}
+      ${pushOff ? html`<div class="card notif-off"><div class="row"><div class="icon-bubble">${I.bell}</div><div class="grow"><b>Notifications are off</b><div class="small muted">${pst === "install-first" ? "On iPhone, add the app to your home screen first, then turn them on." : pst === "blocked" ? "They're blocked in your " + (matchMedia("(pointer: coarse)").matches ? "phone" : "browser") + " settings. Tap to see how to allow them." : "You won't get an alert when a vote opens or the board replies."}</div></div></div>
+        ${pst === "off" ? html`<button class="btn btn-primary btn-block" id="homePush" style="margin-top:10px">${I.bell} Turn on notifications</button>` : html`<a class="btn btn-primary btn-block" href="#/setup" style="margin-top:10px">Show me how</a>`}</div>` : ""}
+      ${iaRep.map(r => r.rep_name ? html`<div class="card ia-rep-card covered"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
+          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Your Union Rep: ${r.rep_name}</b>
+          <div class="small muted">They'll be with you for the interview. Don't answer IA questions until they're there.</div>
+          ${r.rep_phone ? html`<div class="btn-row" style="margin-top:10px"><a class="btn btn-sm btn-primary" href="${telHref(r.rep_phone)}">${I.phone} Call</a><a class="btn btn-sm btn-ghost" href="${smsHref(r.rep_phone)}">💬 Text</a></div>` : ""}</div></div></div>`
+        : html`<div class="card ia-rep-card"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
+          <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Request sent. Finding your Union Rep…</b>
+          <div class="small muted">The executive board was notified. You'll get a notification with your rep's name. If the interview is soon, call a board member from the <a href="#/directory">Board directory</a>.</div></div></div></div>`)}
+      ${B ? "" : html`<button class="card tap row ia-get-rep" id="iaGetRep"><div class="icon-bubble">${I.shield}</div><div class="grow" style="text-align:left"><b>Notified of an IA?</b><div class="small muted">Get a Union Rep. The executive board is notified right away.</div></div>${I.chev}</button>`}
+      ${!B && dmNew.length ? html`<a class="card tap row dm-card" href="${dmNew.length === 1 ? "#/inbox/" + dmNew[0].id : "#/messages"}"><div class="icon-bubble">✉️</div><div class="grow"><b>${dmNew.length === 1 ? "New message from the board" : dmNew.length + " new messages from the board"}</b><div class="small muted">${dmNew.length === 1 ? dmNew[0].subject : "Tap to read them"}</div></div>${I.chev}</a>` : ""}
+      ${waiting.map(p => html`<div class="card callout"><div class="small" style="opacity:.8">VOTE OPEN · closes in ${until(p.closes_at)}</div><h2 style="margin:6px 0 12px">${p.title}</h2><a class="btn btn-sm" href="#/votes/${p.id}">Cast your secret ballot</a></div>`)}
+      ${liveEls.map(liveResultsCard)}
+      ${zone}
+      ${isBoard() ? html`<a class="card tap row bw-link desk-only" href="#/workspace"><div class="icon-bubble">${I.lock}</div><div class="grow"><b>Board workspace</b><div class="small">${[needCount ? `${needCount} need${needCount === 1 ? "s" : ""} a response` : "Nothing needs a response", openCases ? `${openCases} open IA case${openCases === 1 ? "" : "s"}` : "", annualMeetingDue(events) ? "February meeting not scheduled" : ""].filter(Boolean).join(" · ")}</div></div>${I.chev}</a>` : ""}
       </div><div class="home-side">
       <a class="card tap row bg-cta" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
       ${S.counts.surveys ? html`<a class="card tap row" href="#/surveys" style="gap:10px">${I.survey}<div class="grow"><b>A survey is waiting for you</b><div class="small muted">Anonymous · a few minutes</div></div>${I.chev}</a>` : ""}
@@ -874,8 +899,8 @@ async function viewHome() {
           ${isBoard() ? html`<div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-pin="${a.id}" data-v="${a.pinned ? "" : "1"}">${a.pinned ? "Unpin" : "Pin to top"}</button><button class="btn btn-sm btn-danger" data-del="${a.id}">Delete</button></div>` : ""}
         </article>`) : html`<div class="empty">No announcements yet.</div>`}</div>`,
     mount(root) {
-      mountHero(root);
-      startupPopup({ B, threadsAll, chatAll, chatUnread, polls, bvAll, bvMine, iaAsks, reqs, dmNew });
+      if (!ws) mountHero(root);
+      if (!ws) startupPopup({ B, threadsAll, chatAll, chatUnread, polls, bvAll, bvMine, iaAsks, reqs, dmNew });
       $$('.bz-tiles a[href="#/board"]', root).forEach(a => a.addEventListener("click", () => { threadFilter = "waiting"; }));
       const as = $("#annualSched", root);
       if (as) as.onclick = () => { const a = annualMeetingDue([]); if (!a) return;
@@ -3291,18 +3316,52 @@ const canEditCase = c => isAdmin() || (isBoard() && (c.rep_id === S.me.id || (!c
 const confidential = html`<div class="secret-seal">${I.lock}<div><b>Confidential.</b> Only people assigned to a case, the executive board and administrators can open it. Don't share anything outside the board.</div></div>`;
 let discFilter = "open", discQuery = "", findQuery = "";
 
-// The Discipline page itself never shows a case or a name. Each button opens its own page.
+// On phones the Discipline page never shows a case or a name; each button opens its own page.
+// On computers it opens to your own open cases. "Hide names" is remembered on that computer.
+const DESK = "(min-width: 1000px) and (hover: hover) and (pointer: fine)";
+const isDesk = () => matchMedia(DESK).matches;
+const thisDevice = () => matchMedia("(pointer: coarse)").matches ? "phone" : "computer";
 async function viewDiscipline() {
   if (!isBoard()) return boardOnlyView("Discipline");
   findQuery = discQuery = "";
   const big = (href, label, sub) => html`<a class="big-btn" href="${href}"><b>${label}</b><span>${sub}</span></a>`;
+  let mine = [];
+  if (isDesk()) {
+    const open = (await myCases()).filter(c => c.status === "open");
+    mine = await Promise.all(open.map(async c => ({ c, d: await api.discipline.get(c.id).catch(() => null) })));
+    const at = c => c.interview_at && new Date(c.interview_at) > Date.now() - 864e5 ? +new Date(c.interview_at) : Infinity;
+    mine.sort((a, b) => at(a.c) - at(b.c));
+  }
+  const row = ({ c, d }) => {
+    const reports = d?.reports || [], draft = reports.find(r => r.status === "draft" && canEditReport(r)), last = reports[reports.length - 1];
+    const soon = c.interview_at && new Date(c.interview_at) > Date.now() - 864e5;
+    return html`<div class="card dc-row"><a class="dc-main" href="#/discipline/${c.id}"><div class="dc-name">${c.member_name}</div>
+        <div class="small">${[c.ia_number, c.nature].filter(Boolean).join(" · ") || "No details yet"}</div></a>
+      <div class="dc-when"><span class="dc-k">Interview</span>${c.interview_at ? html`<b class="${soon ? "" : "muted"}">${iaWhen(c.interview_at)}</b>` : html`<span class="muted">Not set</span>`}</div>
+      <div class="dc-when"><span class="dc-k">Rep report</span>${draft ? html`<span class="badge b-pending">In progress</span>` : last ? reportBadge(last) : c.rep_id ? html`<span class="badge b-rejected">Not started</span>` : html`<span class="badge b-rejected">Needs a rep</span>`}</div>
+      <div class="dc-act">${draft ? html`<a class="btn btn-sm btn-primary" href="#/discipline/${c.id}/report/${draft.id}">Continue report</a>`
+        : last ? html`<a class="btn btn-sm btn-ghost" href="#/discipline/${c.id}/report/${last.id}">View report</a>`
+        : c.rep_id === S.me.id && d?.case ? html`<button class="btn btn-sm btn-primary" data-start="${c.id}">Start report</button>` : html`<a class="btn btn-sm btn-ghost" href="#/discipline/${c.id}">Open case</a>`}</div></div>`;
+  };
   return { title: "Discipline", back: true, body: html`${confidential}
-    <div class="big-btns">
+    <div class="phone-only"><div class="big-btns">
       ${big("#/discipline/new", "New IA case", "Add a case")}
       ${big("#/discipline/report", "Start a rep report", "For a meeting or interview you sit in on")}
       ${big("#/discipline/mine", "My cases", "You're the rep, or were asked to cover")}
       ${big("#/discipline/find", "Find a case", "Search by name or IA number")}</div>
-    ${isAdmin() ? html`<a class="btn btn-ghost btn-block" href="#/discipline/all">See all cases</a><p class="hint center">Only administrators have this button.</p>` : ""}` };
+    ${isAdmin() ? html`<a class="btn btn-ghost btn-block" href="#/discipline/all">See all cases</a><p class="hint center">Only administrators have this button.</p>` : ""}</div>
+    <div class="desk-only"><div class="dc-top"><a class="btn btn-primary" href="#/discipline/new">+ New IA case</a><a class="btn btn-ghost" href="#/discipline/report">${I.doc} Write a rep report</a>
+        <form id="dcf" class="grow" role="search"><input type="search" id="dcq" placeholder="Find a case by name or IA number, then press Enter" aria-label="Find a case" autocomplete="off"></form></div>
+      <div class="section-title"><h2>My open cases (${mine.length})</h2><button type="button" class="btn btn-sm btn-ghost" id="dcHide"></button></div>
+      <div id="dcl">${mine.length ? mine.map(row) : html`<div class="card empty">You have no open cases. New ones show here when you're the rep or you're asked to cover.</div>`}</div>
+      <p class="small"><a href="#/discipline/mine">See my closed cases</a>${isAdmin() ? html` · <a href="#/discipline/all">All cases</a>` : ""}</p></div>`,
+    mount(root) {
+      const l = $("#dcl", root), b = $("#dcHide", root);
+      const paint = () => { const off = localStorage.getItem("discHide") === "1"; l.classList.toggle("hide-names", off); b.textContent = off ? "Show names" : "Hide names"; };
+      b.onclick = () => { localStorage.setItem("discHide", localStorage.getItem("discHide") === "1" ? "0" : "1"); paint(); }; paint();
+      $("#dcf", root).onsubmit = e => { e.preventDefault(); findQuery = $("#dcq", root).value.trim(); location.hash = "#/discipline/find"; };
+      $$("[data-start]", root).forEach(x => x.onclick = () => startRepReport(mine.find(m => m.c.id === x.dataset.start).d, x));
+    } };
 }
 const caseRow = c => html`<a class="card" href="#/discipline/${c.id}" style="display:block;color:inherit;text-decoration:none">
   <div class="meta"><span class="badge ${c.status === "open" ? "b-open" : "b-closed"}">${c.status === "open" ? "Open" : "Closed"}</span>${c.exec_only ? html`<span class="badge b-exec">🔒 Exec only</span>` : ""}${c.grievance_filed ? html`<span class="badge b-gold">Grievance</span>` : ""}${!c.rep_id && c.coverage === "requested" ? html`<span class="badge b-rejected">Needs a rep</span>` : ""}<span>${caseDate(c.case_date)}</span></div>
@@ -3391,14 +3450,16 @@ async function viewCaseForm(id) {
   const members = [...S.names.values()].sort((a, b) => a.full_name.localeCompare(b.full_name));
   return {
     title: id ? "Edit IA case" : "New IA case", back: true,
-    body: html`${confidential}<form class="card" id="cf">
+    body: html`${confidential}<form class="card" id="cf"><div class="fs"><h2 class="desk-only">1. Member and case</h2>
       <label for="cm">Member's name</label><input id="cm" list="cml" required maxlength="200" value="${c.member_name || ""}" autocomplete="off">
       <datalist id="cml">${members.map(m => html`<option value="${m.full_name}">`)}</datalist>
       <div class="row" style="gap:10px"><div class="grow"><label for="cd">Date</label><input id="cd" type="date" value="${c.case_date || ""}"></div>
-        <div class="grow"><label for="ci">IA number</label><input id="ci" value="${c.ia_number || ""}" placeholder="e.g. IA-26-014"></div></div>
+        <div class="grow"><label for="ci">IA number</label><input id="ci" value="${c.ia_number || ""}" placeholder="e.g. IA-26-014"></div></div></div>
+      <div class="fs"><h2 class="desk-only">2. Interview</h2>
       <div class="row" style="gap:10px"><div class="grow"><label for="civ">Interview date & time</label><input id="civ" type="datetime-local" value="${toLocalInput(c.interview_at)}"></div></div>
       <label for="cil">Interview location</label><input id="cil" value="${c.interview_location || ""}" placeholder="e.g. IA office, Main">
       <label for="ca">IA administrator</label><input id="ca" value="${c.ia_administrator || ""}" placeholder="e.g. Lt. Smith">
+      </div><div class="fs"><h2 class="desk-only">3. Union Rep</h2>
       <label for="cr">Union Rep (board member)</label><select id="cr"><option value="__ask" ${askSel ? "selected" : ""}>Ask board members to cover…</option>${reps.map(r => html`<option value="${r.id}" ${c.rep_id === r.id ? "selected" : ""}>${r.id === S.me.id ? r.full_name + " (me)" : r.full_name}</option>`)}
         <option value="" ${other ? "selected" : ""}>Someone else (type name)</option></select>
       <input id="crn" placeholder="Rep's name" value="${other ? c.rep_name : ""}" style="${other ? "" : "display:none"}">
@@ -3409,17 +3470,19 @@ async function viewCaseForm(id) {
         ${boardPeople().length ? "" : html`<p class="small muted">No other board members have joined the app yet.</p>`}
         <p class="hint" style="margin:4px 0 0">Leave everyone unchecked to save the case without asking anyone yet. Board members get a notification with the date, time and nature, not the member's name. The first to accept becomes the rep.</p></div>
       <p class="hint">The Union Rep and administrators can edit this case later. Until a rep is assigned, you can too.</p>
+      </div><div class="fs"><h2 class="desk-only">4. Complaint and outcome</h2><p class="small muted desk-only">Fill in what you know now. You can add the outcome later.</p>
       <label for="cn">Nature of complaint</label><input id="cn" value="${c.nature || ""}" placeholder="e.g. Use of force, tardiness, vehicle damage">
       <label for="cd2">Disposition</label><input id="cd2" value="${c.disposition || ""}" placeholder="e.g. Responsible, Not responsible, Unfounded, Exonerated">
       <label for="cp">Punishment</label><input id="cp" value="${c.punishment || ""}" placeholder="e.g. Written reprimand, 1-day suspension (blank if pending)">
       <label for="cx">Narrative: what happened</label><textarea id="cx" style="min-height:200px">${c.narrative || ""}</textarea>
+      </div><div class="fs"><h2 class="desk-only">5. Status</h2>
       ${isExec() ? html`<label class="check" style="font-weight:700"><input type="checkbox" id="cexec" ${c.exec_only ? "checked" : ""}> 🔒 Executive board only</label>
       <p class="hint exec-note" style="margin:0 0 6px">Also hides the case from administrators who aren't President, Vice President, Secretary or Treasurer. The rep and anyone asked to cover still see it.</p>` : ""}
       <label for="cs">Status</label><select id="cs"><option value="open" ${c.status === "open" ? "selected" : ""}>Open</option><option value="closed" ${c.status === "closed" ? "selected" : ""}>Closed</option></select>
       <label class="check"><input type="checkbox" id="cg" ${c.grievance_filed ? "checked" : ""}> Grievance / appeal filed</label>
       <div id="gbox" style="${c.grievance_filed ? "" : "display:none"}"><label for="cgn">Grievance number</label><input id="cgn" value="${c.grievance_number || ""}">
         <label for="cgo">Grievance outcome</label><textarea id="cgo" style="min-height:80px">${c.grievance_outcome || ""}</textarea></div>
-      <div class="btn-row" style="margin-top:14px"><a class="btn btn-ghost" href="${id ? "#/discipline/" + id : "#/discipline"}">Cancel</a><button class="btn btn-primary">${id ? "Save changes" : "Save case"}</button></div></form>`,
+      </div><div class="btn-row cf-save" style="margin-top:14px"><a class="btn btn-ghost" href="${id ? "#/discipline/" + id : "#/discipline"}">Cancel</a><button class="btn btn-primary">${id ? "Save changes" : "Save case"}</button>${id ? "" : html`<button class="btn btn-ghost desk-only" data-then="report">Save and write the rep report</button>`}</div></form>`,
     mount(root) {
       const cr = $("#cr", root), crn = $("#crn", root);
       const askBox = $("#askBox", root);
@@ -3447,6 +3510,10 @@ async function viewCaseForm(id) {
         const newId = await busy(e.submitter, () => api.discipline.save(id, f));
         if (who !== "none") { try { await askBoard(newId, users); } catch (err) { toast(err.message); } }
         else toast(id ? "Changes saved" : "Case saved");
+        if (e.submitter?.dataset.then === "report") {
+          const d = await api.discipline.get(newId).catch(() => null);
+          if (d?.case) return startRepReport(d, e.submitter);
+        }
         location.hash = "#/discipline/" + newId;
       };
     }
@@ -3504,6 +3571,12 @@ const repReportList = (c, list) => html`<div class="section-title"><h2>Rep repor
   <button class="btn ${list.length ? "btn-ghost" : "btn-primary"} btn-block" id="newRep">+ Start a rep report</button>
   <p class="hint">Use this when you sit in on a meeting or interview. It saves as you type.</p>`;
 
+// On a computer the report is filled in one step at a time. Phones show the same boxes on one page.
+const RR_STEPS = ["Employee", "Meeting", "What happened", "Follow-up", "Review and finish"];
+const RR_NEED = [["employee", "Employee", 0], ["date", "Date", 1], ["begin", "Begin time", 1], ["end", "End time", 1], ["location", "Location", 1], ["rep1", "Union Representative", 1], ["recorded", "Recorded", 1], ["garrity", "Garrity read", 1], ["miranda", "Miranda read", 1], ["purpose", "Purpose of meeting", 2], ["narrative", "Narrative", 2]];
+const rrBlank = v => RR_NEED.filter(([k]) => !(v[k] || "").trim());
+const rrAt = new Map();
+
 function startRepReport({ case: c, reports = [] }, btn) {
   const at = c.interview_at && !reports.length ? toLocalInput(c.interview_at) : "", me = S.me.full_name;
   const rep = c.rep_id ? S.names.get(c.rep_id)?.full_name || c.rep_name : c.rep_name;
@@ -3526,7 +3599,7 @@ async function viewRepReport(caseId, id) {
     if (local && sameData(local.data, r.data)) { localStorage.removeItem(draftKey(id)); local = null; }
     if (local) { if (local.rev === r.rev) { x.data = local.data; x.dirty = true; x.flush(); } else { clash = true; x.conflict = true; } }
   }
-  const D = x ? x.data : r.data, F = D.followups || [];
+  const D = x ? x.data : r.data, F = D.followups || [], base = D;
   const inp = (k, label, attrs = "") => html`<label for="r-${k}">${label}</label><input id="r-${k}" data-k="${k}" value="${D[k] || ""}" maxlength="200" autocomplete="off" ${raw(attrs)}>`;
   const pick = (k, label, opts) => html`<label>${label}</label><div class="seg" data-pick="${k}" role="group" aria-label="${label}">${opts.map(([v, t]) => html`<button type="button" data-v="${v}" class="${D[k] === v ? "on" : ""}" aria-pressed="${D[k] === v}">${t}</button>`)}</div>`;
   const two = (a, b) => html`<div class="row" style="gap:10px;align-items:flex-end"><div class="grow" style="min-width:0">${a}</div><div class="grow" style="min-width:0">${b}</div></div>`;
@@ -3536,17 +3609,17 @@ async function viewRepReport(caseId, id) {
   const ro = (k, v) => v ? html`<tr><td class="muted small" style="width:38%">${k}</td><td>${v}</td></tr>` : "";
   const list = (...a) => a.filter(Boolean).join(", ");
   const form = () => html`
-    <div class="card"><h2 style="margin-top:0">Employee</h2>${inp("employee", "Employee")}${two(inp("badge", "Badge number"), inp("phone", "Phone", 'type="tel"'))}${inp("job", "Job or assignment")}
-      ${two(inp("ia_number", "IA number"), inp("grievance_number", "Grievance number"))}${pick("case_status", "Status", [["open", "Open"], ["closed", "Closed"]])}</div>
-    <div class="card"><h2 style="margin-top:0">Meeting</h2>${inp("date", "Date", 'type="date"')}${time("begin", "Begin time")}${time("end", "End time")}${inp("location", "Location")}
+    <section data-step="0"><div class="card"><h2 style="margin-top:0">Employee</h2>${inp("employee", "Employee")}${two(inp("badge", "Badge number"), inp("phone", "Phone", 'type="tel"'))}${inp("job", "Job or assignment")}
+      ${two(inp("ia_number", "IA number"), inp("grievance_number", "Grievance number"))}${pick("case_status", "Status", [["open", "Open"], ["closed", "Closed"]])}</div></section>
+    <section data-step="1"><div class="card"><h2 style="margin-top:0">Meeting</h2><div class="rr-when">${inp("date", "Date", 'type="date"')}<div>${time("begin", "Begin time")}</div><div>${time("end", "End time")}</div></div>${inp("location", "Location")}
       ${inp("rep1", "Union Representative")}${inp("rep2", "Second Union Representative")}
       ${inp("sup1", "Supervisors present")}<input data-k="sup2" value="${D.sup2 || ""}" maxlength="200" aria-label="Second supervisor" autocomplete="off" style="margin-top:6px"><input data-k="sup3" value="${D.sup3 || ""}" maxlength="200" aria-label="Third supervisor" autocomplete="off" style="margin-top:6px">
-      ${pick("recorded", "Recorded", yn)}${pick("garrity", "Garrity read", yn)}${pick("miranda", "Miranda read", yn)}</div>
-    <div class="card">${area("purpose", "Purpose of meeting", 90, "Why the meeting was called")}${area("notes", "Quick notes", 120, "Short notes taken during the meeting")}${area("discipline", "Discipline", 90, "What was given or proposed. Leave blank if none yet.")}</div>
-    <div class="card"><h2 style="margin-top:0">Narrative</h2>${area("narrative", "What happened, in your own words", 360, "Write the full account here: who was there, what was asked, what was said and how it ended.")}</div>
-    <div class="card"><h2 style="margin-top:0">Follow-up</h2>${[0, 1, 2].map(i => html`<label for="fs${i}">Next step ${i + 1}</label><input id="fs${i}" data-f="${i}" data-fk="step" maxlength="200" value="${F[i]?.step || ""}" autocomplete="off">
-      ${two(html`<input data-f="${i}" data-fk="who" maxlength="100" value="${F[i]?.who || ""}" placeholder="Who is handling it" aria-label="Who is handling step ${i + 1}" autocomplete="off" style="margin-top:6px">`, html`<input data-f="${i}" data-fk="due" type="date" value="${F[i]?.due || ""}" aria-label="Due date for step ${i + 1}">`)}`)}</div>`;
-  const read = () => html`<div class="card"><table class="simple">${ro("Employee", D.employee)}${ro("Badge number", D.badge)}${ro("Phone", D.phone)}${ro("Job or assignment", D.job)}${ro("IA number", D.ia_number)}${ro("Grievance number", D.grievance_number)}${ro("Status", { open: "Open", closed: "Closed" }[D.case_status])}
+      ${pick("recorded", "Recorded", yn)}${pick("garrity", "Garrity read", yn)}${pick("miranda", "Miranda read", yn)}</div></section>
+    <section data-step="2"><div class="card">${area("purpose", "Purpose of meeting", 90, "Why the meeting was called")}${area("notes", "Quick notes", 120, "Short notes taken during the meeting")}${area("discipline", "Discipline", 90, "What was given or proposed. Leave blank if none yet.")}</div>
+    <div class="card"><h2 style="margin-top:0">Narrative</h2>${area("narrative", "What happened, in your own words", 360, "Write the full account here: who was there, what was asked, what was said and how it ended.")}</div></section>
+    <section data-step="3"><div class="card"><h2 style="margin-top:0">Follow-up</h2>${[0, 1, 2].map(i => html`<label for="fs${i}">Next step ${i + 1}</label><input id="fs${i}" data-f="${i}" data-fk="step" maxlength="200" value="${F[i]?.step || ""}" autocomplete="off">
+      ${two(html`<input data-f="${i}" data-fk="who" maxlength="100" value="${F[i]?.who || ""}" placeholder="Who is handling it" aria-label="Who is handling step ${i + 1}" autocomplete="off" style="margin-top:6px">`, html`<input data-f="${i}" data-fk="due" type="date" value="${F[i]?.due || ""}" aria-label="Due date for step ${i + 1}">`)}`)}</div></section>`;
+  const read = (D = base, F = D.followups || []) => html`<div class="card"><table class="simple">${ro("Employee", D.employee)}${ro("Badge number", D.badge)}${ro("Phone", D.phone)}${ro("Job or assignment", D.job)}${ro("IA number", D.ia_number)}${ro("Grievance number", D.grievance_number)}${ro("Status", { open: "Open", closed: "Closed" }[D.case_status])}
       ${ro("Date", caseDate(D.date))}${ro("Time", [clock12(D.begin), clock12(D.end)].filter(Boolean).join(" to "))}${ro("Location", D.location)}${ro("Union Representative", list(D.rep1, D.rep2))}${ro("Supervisors present", list(D.sup1, D.sup2, D.sup3))}
       ${ro("Recorded", ynText[D.recorded])}${ro("Garrity read", ynText[D.garrity])}${ro("Miranda read", ynText[D.miranda])}</table></div>
     ${[["Purpose of meeting", D.purpose], ["Narrative", D.narrative], ["Quick notes", D.notes], ["Discipline", D.discipline]].map(([t, v]) => v ? html`<div class="section-title"><h2>${t}</h2></div><div class="card"><div class="body">${text(v)}</div></div>` : "")}
@@ -3556,20 +3629,23 @@ async function viewRepReport(caseId, id) {
     body: html`${confidential}
       <div class="meta">${reportBadge(r)}<span class="small muted">${r.status === "finished" ? `Finished ${fmtDate(r.finished_at)}${r.finished_by ? " by " + nameOf(r.finished_by) : ""}` : "Written by " + nameOf(r.author_id)}</span></div>
       <h1 style="margin:0 0 8px">${c.member_name}</h1>
-      ${clash ? html`<div class="card" role="alert"><b>This report was changed somewhere else</b><p class="small">This phone also has changes that weren't saved. Pick the version to keep. The other one is lost.</p>
-        <div class="btn-row"><button class="btn btn-ghost grow" id="useSaved">Keep the saved one</button><button class="btn btn-primary grow" id="useMine">Keep this phone's</button></div></div>` : ""}
-      ${edit ? html`<div class="small rr-save" id="rrs" role="status"></div><fieldset id="rrf" style="border:0;padding:0;margin:0;min-width:0" ${clash ? "disabled" : ""}>${form()}</fieldset>` : read()}
+      ${clash ? html`<div class="card" role="alert"><b>This report was changed somewhere else</b><p class="small">This ${thisDevice()} also has changes that weren't saved. Pick the version to keep. The other one is lost.</p>
+        <div class="btn-row"><button class="btn btn-ghost grow" id="useSaved">Keep the saved one</button><button class="btn btn-primary grow" id="useMine">Keep this ${thisDevice()}'s</button></div></div>` : ""}
+      ${edit ? raw(`<div class="rr" id="rrw" data-at="${rrAt.get(id) || 0}">`) : ""}${edit ? html`<nav class="rr-nav desk-only" aria-label="Report steps">${RR_STEPS.map((t, i) => html`<button type="button" data-go="${i}"><i>${i + 1}</i><span>${t}<small></small></span></button>`)}</nav>` : ""}${edit ? raw(`<div class="rr-body">`) : ""}
+      ${edit ? html`<div class="small rr-save" id="rrs" role="status"></div><fieldset id="rrf" style="border:0;padding:0;margin:0;min-width:0" ${clash ? "disabled" : ""}>${form()}</fieldset><div id="rrReview" class="desk-only"></div>` : read()}
+      ${edit ? raw(`<div class="rr-end">`) : ""}
       ${edit ? html`<button class="btn btn-primary btn-block" id="rrFin" ${clash ? "disabled" : ""}>Finish report</button><p class="hint">Finishing locks the report. You or an administrator can reopen it.</p>` : ""}
       <button class="btn btn-ghost btn-block" id="rrPdf">${I.download} Print or save as PDF</button>
       ${mine && r.status === "finished" ? html`<button class="btn btn-ghost btn-block" id="rrOpen" style="margin-top:8px">Reopen to make changes</button>` : ""}
-      ${isAdmin() || edit ? html`<button class="btn btn-danger btn-block" id="rrDel" style="margin-top:16px">Delete this report</button>` : ""}`,
+      ${isAdmin() || edit ? html`<button class="btn btn-danger btn-block" id="rrDel" style="margin-top:16px">Delete this report</button>` : ""}
+      ${edit ? html`${raw("</div>")}<div class="rr-move desk-only"><button type="button" class="btn btn-ghost" data-by="-1">Back</button><button type="button" class="btn btn-primary" data-by="1">Next</button></div>${raw("</div></div>")}` : ""}`,
     mount(root) {
       const here = location.hash, stat = $("#rrs", root);
       if (x) {
         x.paint = () => {
           if (!stat.isConnected) return;
           stat.classList.toggle("warn", !!(x.conflict || x.error));
-          stat.textContent = x.conflict ? (clash ? "" : "This report was changed somewhere else. Tap here to sort it out.") : x.dirty ? (x.error ? "Not saved yet. Your work is kept on this phone and will save when there's a signal." : "Saving…") : x.savedAt ? "Saved " + x.savedAt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Saves as you type";
+          stat.textContent = x.conflict ? (clash ? "" : "This report was changed somewhere else. Tap here to sort it out.") : x.dirty ? (x.error ? "Not saved yet. Your work is kept on this " + thisDevice() + " and will save when there's a signal." : "Saving…") : x.savedAt ? "Saved " + x.savedAt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Saves as you type";
         };
         x.paint(); stat.onclick = () => x.conflict && !clash && render();
         const collect = () => {
@@ -3577,15 +3653,38 @@ async function viewRepReport(caseId, id) {
           $$("[data-k]", root).forEach(e => o[e.dataset.k] = e.value);
           $$("[data-pick]", root).forEach(p => o[p.dataset.pick] = $(".on", p)?.dataset.v || "");
           o.followups = [0, 1, 2].map(i => Object.fromEntries($$(`[data-f="${i}"]`, root).map(e => [e.dataset.fk, e.value])));
-          x.change(o);
+          x.change(o); marks();
         };
+        const w = $("#rrw", root), rev = $("#rrReview", root), at = () => +w.dataset.at;
+        const marks = () => {
+          const blank = rrBlank(x.data), fol = (x.data.followups || []).some(f => f?.step || f?.who || f?.due);
+          $$("[data-go]", w).forEach((b, i) => {
+            const n = blank.filter(m => m[2] === i).length, ok = i < 3 ? !n : i === 3 && fol;
+            b.classList.toggle("on", i === at()); b.classList.toggle("ok", ok); b.setAttribute("aria-current", i === at() ? "step" : "false");
+            $("i", b).textContent = ok ? "✓" : i + 1;
+            $("small", b).textContent = i < 3 ? (n ? `${n} blank` : "Done") : i === 3 ? (fol ? "Added" : "Optional") : blank.length ? `${blank.length} still blank` : "Ready to finish";
+          });
+          $('[data-by="-1"]', w).disabled = at() === 0; const nx = $('[data-by="1"]', w); nx.hidden = at() === 4; nx.textContent = at() < 4 ? "Next: " + RR_STEPS[at() + 1] : "";
+        };
+        const go = (i, key) => {
+          w.dataset.at = i; rrAt.set(id, i); marks();
+          if (i === 4) { const blank = rrBlank(x.data);
+            rev.innerHTML = rend(html`<div class="card ${blank.length ? "rr-miss" : "rr-ready"}">${blank.length ? html`<b>Still blank</b><p class="small muted" style="margin:2px 0 8px">Click one to fill it in. You can finish without them if they don't apply.</p><div class="chips">${blank.map(([k, t, n]) => html`<button type="button" class="chip" data-fix="${n}" data-key="${k}">${t}</button>`)}</div>` : html`<b>${I.check} Everything is filled in.</b> <span class="small">Read it over, then finish the report.</span>`}</div>${read(x.data)}`);
+            $$("[data-fix]", rev).forEach(b => b.onclick = () => go(+b.dataset.fix, b.dataset.key)); }
+          scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" });
+          const el = key ? $(`#r-${key}`, w) || $(`[data-pick="${key}"] button`, w) : i < 4 ? $(`[data-step="${i}"] input, [data-step="${i}"] textarea`, w) : null;
+          el?.focus({ preventScroll: !key });
+        };
+        $$("[data-go]", w).forEach(b => b.onclick = () => go(+b.dataset.go));
+        $$("[data-by]", w).forEach(b => b.onclick = () => go(at() + +b.dataset.by));
+        if (at() === 4) go(4); else marks();
         $("#rrf", root).addEventListener("input", collect);
         $$("[data-pick] button", root).forEach(b => b.onclick = () => { const on = b.classList.contains("on"); $$("button", b.parentElement).forEach(y => { const v = y === b && !on; y.classList.toggle("on", v); y.setAttribute("aria-pressed", v); }); collect(); });
         $$("[data-now]", root).forEach(b => b.onclick = () => { const n = new Date(); $(`#r-${b.dataset.now}`, root).value = `${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`; collect(); });
         $("#useSaved", root)?.addEventListener("click", () => { x.stop(); render(); });
         $("#useMine", root)?.addEventListener("click", async e => { x.conflict = false; x.data = local.data; x.dirty = true; if (await busy(e.currentTarget, () => x.flush())) render(); else toast("Couldn't save. Check your signal and try again."); });
         $("#rrFin", root).onclick = async e => {
-          const v = x.data, miss = [["employee", "Employee"], ["date", "Date"], ["begin", "Begin time"], ["end", "End time"], ["location", "Location"], ["rep1", "Union Representative"], ["recorded", "Recorded"], ["garrity", "Garrity read"], ["miranda", "Miranda read"], ["purpose", "Purpose of meeting"], ["narrative", "Narrative"]].filter(([k]) => !(v[k] || "").trim()).map(([, t]) => t);
+          const v = x.data, miss = rrBlank(v).map(([, t]) => t);
           if (!await confirmBox("Finish this report?", (miss.length ? `Still blank: ${miss.join(", ")}. ` : "") + "It will be locked. You or an administrator can reopen it.", miss.length ? "Finish anyway" : "Finish report")) return;
           let done;
           try {
@@ -3665,8 +3764,8 @@ async function viewCase(id) {
       <div class="meta"><span class="badge ${c.status === "open" ? "b-open" : "b-closed"}">${c.status === "open" ? "Open" : "Closed"}</span>${c.exec_only ? html`<span class="badge b-exec">🔒 Executive board only</span>` : ""}${c.grievance_filed ? html`<span class="badge b-gold">Grievance filed</span>` : ""}</div>
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><h1 style="margin:0">${c.member_name}</h1>${can ? html`<a class="btn btn-sm btn-primary" href="#/discipline/${c.id}/edit" style="flex:none">${I.edit || "✏️"} Edit</a>` : ""}</div>
       ${coveragePanel(c, d.requests || [])}
-      <div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("member_phone", c.member_phone ? html`<a href="${telHref(c.member_phone)}">${c.member_phone}</a> · <a href="${smsHref(c.member_phone)}">Text</a>` : "")}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
-      ${repReportList(c, d.reports || [])}
+      <div class="cv"><div class="cv-facts"><div class="card"><table class="simple">${row("case_date", caseDate(c.case_date))}${row("interview_at", c.interview_at ? iaWhen(c.interview_at) : "")}${row("interview_location", c.interview_location)}${row("member_phone", c.member_phone ? html`<a href="${telHref(c.member_phone)}">${c.member_phone}</a> · <a href="${smsHref(c.member_phone)}">Text</a>` : "")}${row("ia_number", c.ia_number)}${row("ia_administrator", c.ia_administrator)}${row("rep_name", c.rep_name)}${row("nature", c.nature)}${row("disposition", c.disposition)}${row("punishment", c.punishment || (c.status === "open" ? "Pending" : ""))}</table></div>
+      </div><div class="cv-main">${repReportList(c, d.reports || [])}
       <div class="section-title"><h2>Narrative</h2></div><div class="card"><div class="body">${c.narrative ? text(c.narrative) : html`<span class="muted">None written yet.</span>`}</div></div>
       ${c.grievance_filed ? html`<div class="section-title"><h2>Grievance / appeal</h2></div><div class="card"><table class="simple">${row("grievance_number", c.grievance_number)}${row("grievance_outcome", c.grievance_outcome || "Pending")}</table></div>` : ""}
       ${can ? html`<a class="btn btn-primary btn-block" href="#/discipline/${c.id}/edit">Edit case details</a>` : html`<p class="hint center">Only ${c.rep_name || "the assigned rep"} or an administrator can change the case details. You can add notes and files.</p>`}
@@ -3674,7 +3773,7 @@ async function viewCase(id) {
       ${d.notes.map(n => html`<div class="card"><div class="meta"><b>${nameOf(n.author_id)}</b><span>·</span><span>${fmtDate(n.created_at)}</span></div><div class="body">${text(n.body)}</div></div>`)}
       ${isBoard() ? html`<form class="card" id="nf"><label for="nt">Add a dated note</label><textarea id="nt" required placeholder="e.g. Attended interview with the member. Next: meeting with the Undersheriff on Jan 8."></textarea>
         <button class="btn btn-primary btn-block" style="margin-top:8px">Add note</button></form>` : d.notes.length ? "" : html`<div class="empty small">No notes.</div>`}
-      <div class="section-title"><h2>Files</h2><span class="small muted">${d.files.length}</span></div>
+      </div><div class="cv-side"><div class="section-title"><h2>Files</h2><span class="small muted">${d.files.length}</span></div>
       ${d.files.length ? html`<div class="card list">${d.files.map(f => html`<div class="item"><div class="icon-bubble">${I.doc}</div><div class="grow"><b>${f.name}</b><div class="small muted">${kb(f.size)} · ${nameOf(f.uploaded_by)} · ${ago(f.created_at)}</div></div>
           <button class="btn btn-sm btn-ghost" data-open="${f.id}">Open</button>${can ? html` <button class="btn btn-sm btn-danger" data-rm="${f.id}">Remove</button>` : ""}</div>`)}</div>` : html`<div class="empty small">No files attached.</div>`}
       ${isBoard() ? html`<label class="btn btn-ghost btn-block" style="margin-top:8px">${I.download} Attach a file (up to 50 MB)<input type="file" id="cfile" multiple hidden></label>
@@ -3682,7 +3781,7 @@ async function viewCase(id) {
       <details class="card" style="margin-top:16px"><summary><b>History</b> <span class="small muted">(${d.history.length} changes)</span></summary>
         <table class="simple" style="margin-top:8px">${d.history.map(h => html`<tr><td class="small nowrap">${fmtDate(h.at)}</td><td class="small"><b>${nameOf(h.actor_id)}</b>: ${histText(h)}
           ${h.action === "edited" ? html`<div class="muted">${Object.entries(h.changes || {}).filter(([k]) => k !== "narrative").map(([k, [o, n]]) => `${CASE_FIELDS[k] || k}: "${o ?? ""}" → "${n ?? ""}"`).join(" · ")}${h.changes?.narrative ? " · Narrative rewritten" : ""}</div>` : ""}</td></tr>`)}</table></details>
-      ${isAdmin() ? html`<button class="btn btn-danger btn-block" id="cdel" style="margin-top:16px">Delete this case</button>` : ""}`,
+      ${isAdmin() ? html`<button class="btn btn-danger btn-block" id="cdel" style="margin-top:16px">Delete this case</button>` : ""}</div></div>`,
     mount(root) {
       $("#canCover", root)?.addEventListener("click", e => answerRep(c.id, true, e.currentTarget));
       $("#cantCover", root)?.addEventListener("click", e => answerRep(c.id, false, e.currentTarget));

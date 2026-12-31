@@ -735,7 +735,7 @@ textarea.grows { field-sizing: content; max-height: none; }
   .topbar .back:hover { color: var(--text); }
 
   main { width: 100%; max-width: 900px; padding: 20px 24px 56px; }
-  #app > main { flex: 1 0 auto; }
+  #app > .shell { flex: 1 0 auto; }
   .card { padding: 20px; }
   .card.list { padding: 0; }
   .card.tap:hover, .tile:hover { border-color: var(--navy-3); box-shadow: 0 4px 14px rgba(16,24,40,.12); }
@@ -831,3 +831,83 @@ textarea.grows { field-sizing: content; max-height: none; }
 }
 @keyframes rise-in { from { opacity: 0; transform: translateY(18px); } }
 @keyframes star-sway { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+
+/* ---------- Board workspace, Discipline and rep reports on computers ---------- */
+@media not all and (min-width: 1000px) and (hover: hover) and (pointer: fine) { .desk-only, .bside { display: none !important; } }
+@media (min-width: 1000px) and (hover: hover) and (pointer: fine) {
+  .phone-only { display: none; }
+  .wn-links > a.wn-board { color: #f0d272; } .wn-board svg { width: 15px; height: 15px; }
+  .has-side { width: 100%; max-width: var(--page); margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 224px minmax(0, 1fr); column-gap: 32px; }
+  .has-side .topbar, .has-side main { max-width: none; padding-left: 0; padding-right: 0; }
+  .bside { padding: 30px 0 40px; }
+  .bside nav { position: sticky; top: 96px; padding: 8px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--gold); border-radius: 14px; box-shadow: var(--shadow); }
+  .bs-title { display: flex; align-items: center; gap: 7px; padding: 8px 10px 10px; color: var(--muted); font-size: .74rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+  .bs-title svg { width: 14px; height: 14px; }
+  .bside a { display: flex; align-items: center; gap: 11px; padding: 10px; border-radius: 9px; color: var(--text); font-size: .95rem; font-weight: 600; text-decoration: none; }
+  .bside a > span:not(.wn-pip) { flex: 1; }
+  .bside a svg { width: 19px; height: 19px; flex: none; color: var(--muted); }
+  .bside a:hover { background: var(--bg); }
+  .bside a.active { background: var(--navy); color: #fff; } .bside a.active svg { color: var(--gold); }
+  .bside a.bs-sub { margin-left: 20px; padding: 7px 10px; border-left: 2px solid var(--line); border-radius: 0 8px 8px 0; font-size: .88rem; font-weight: 500; }
+  .bside a.bs-sub.active { background: var(--gold-soft); color: var(--text); border-left-color: var(--gold); font-weight: 700; }
+
+  /* Overview */
+  main[data-page="home"] .board-zone { display: none; }
+  .card.bw-link { display: flex; background: linear-gradient(135deg, var(--navy), var(--navy-3)); color: #fff; border: 0; border-left: 4px solid var(--gold); }
+  main[data-page="workspace"] .board-zone { margin: 0; padding: 0; border: 0; background: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; gap: 16px; align-items: start; }
+  main[data-page="workspace"] .board-zone > * { grid-column: 1 / -1; margin: 0; }
+  main[data-page="workspace"] .board-zone-head, main[data-page="workspace"] .bz-tiles { display: none; }
+  .bw-quick { order: -3; display: flex; gap: 10px; } .bw-quick .btn { flex: none; }
+  main[data-page="workspace"] .bz-stats { order: -2; }
+  main[data-page="workspace"] .bz-stats a { padding: 18px 10px; } main[data-page="workspace"] .bz-stats b { font-size: 2rem; }
+  main[data-page="workspace"] .annual-due { order: -1; }
+  main[data-page="workspace"] #bz-needs { grid-column: 1; } main[data-page="workspace"] .bz-msgs { grid-column: 2; }
+  main[data-page="workspace"] .board-zone:not(:has(#bz-needs)) .bz-msgs { grid-column: 1 / -1; }
+
+  /* Discipline: my open cases */
+  .dc-top { display: flex; gap: 10px; align-items: center; margin-top: 16px; } .dc-top .btn { flex: none; } .dc-top .grow { flex: 1; }
+  .dc-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 104px 136px; gap: 16px; align-items: center; padding: 16px 20px; border-left: 4px solid var(--gold); }
+  .dc-row:hover { box-shadow: 0 4px 14px rgba(16,24,40,.12); }
+  .dc-main { color: inherit; text-decoration: none; } .dc-name { font-size: 1.12rem; font-weight: 700; } .dc-main:hover .dc-name { text-decoration: underline; }
+  .dc-when { font-size: .88rem; } .dc-k { display: block; margin-bottom: 3px; color: var(--muted); font-size: .72rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+  .dc-act .btn { width: 100%; }
+  .hide-names .dc-name { filter: blur(7px); user-select: none; }
+
+  /* Case entry: grouped boxes and a save bar that stays in view */
+  #cf { padding: 0; border: 0; background: none; box-shadow: none; }
+  #cf .fs { margin-bottom: 16px; padding: 20px 22px 22px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+  #cf .fs > h2 { margin: 0; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  #cf .fs > p.desk-only { margin: 10px 0 0; }
+  .cf-save { position: sticky; bottom: 0; z-index: 6; padding: 12px 0; background: var(--bg); }
+  .cf-save .btn { flex: 0 1 auto; min-width: 150px; }
+
+  /* Case page: the story on the left, facts and files on the right */
+  .cv { display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: auto 1fr; column-gap: 24px; margin-top: 14px; }
+  .cv-main { grid-column: 1; grid-row: 1 / span 2; } .cv-facts { grid-column: 2; grid-row: 1; } .cv-side { grid-column: 2; grid-row: 2; }
+  .cv-main > .section-title:first-child { margin-top: 0; }
+  .cv-side .item { flex-wrap: wrap; } .cv-side .btn-block { width: 100%; min-width: 0; }
+
+  /* Rep report: steps on the side */
+  .rr { display: grid; grid-template-columns: 206px minmax(0, 1fr); gap: 24px; align-items: start; margin-top: 12px; }
+  .rr-nav { position: sticky; top: 96px; display: grid; gap: 4px; }
+  .rr-nav button { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid transparent; border-radius: 12px; background: none; color: var(--text); font-family: inherit; font-size: .95rem; font-weight: 600; text-align: left; cursor: pointer; }
+  .rr-nav button:hover { background: var(--card); }
+  .rr-nav button.on { background: var(--card); border-color: var(--line); box-shadow: var(--shadow); }
+  .rr-nav i { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--line); color: var(--text); font-style: normal; font-size: .88rem; font-weight: 700; }
+  .rr-nav .on i { background: var(--navy); color: #fff; box-shadow: 0 0 0 2px var(--gold); } .rr-nav .ok i { background: var(--green); color: #fff; }
+  .rr-nav small { display: block; color: var(--muted); font-size: .78rem; font-weight: 500; }
+  .rr [data-step], .rr #rrReview, .rr .rr-end { display: none; }
+  .rr[data-at="0"] [data-step="0"], .rr[data-at="1"] [data-step="1"], .rr[data-at="2"] [data-step="2"], .rr[data-at="3"] [data-step="3"], .rr[data-at="4"] #rrReview, .rr[data-at="4"] .rr-end { display: block; }
+  .rr-move { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; } .rr-move .btn { min-width: 130px; } .rr-move [hidden] { display: none; }
+  .rr-when { display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 0 12px; } .rr-when > label { grid-column: 1; grid-row: 1; } .rr-when > input { grid-column: 1; grid-row: 2; align-self: start; } .rr-when > div { grid-row: 1 / span 2; }
+  .rr-end .btn-block { display: flex; }
+  .rr-when input { padding-left: 10px; padding-right: 8px; }
+  .rr-miss { border-left: 4px solid var(--amber); } .rr-ready { border-left: 4px solid var(--green); }
+}
+@media (min-width: 1000px) and (max-width: 1179px) and (hover: hover) and (pointer: fine) {
+  .has-side { grid-template-columns: 196px minmax(0, 1fr); column-gap: 24px; }
+  .rr { grid-template-columns: 176px minmax(0, 1fr); gap: 18px; }
+  .rr-when { grid-template-columns: 1fr 1fr; } .rr-when > label, .rr-when > input { grid-column: 1 / -1; } .rr-when > div { grid-row: 3; }
+  .cv { grid-template-columns: minmax(0, 1fr) 270px; }
+  .dc-row { grid-template-columns: minmax(0, 1fr) 120px 92px 132px; gap: 12px; }
+}
