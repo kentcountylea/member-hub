@@ -831,6 +831,14 @@ function annualMeetingDue(events) {
   if (events.some(e => e.audience !== "board" && /meeting/i.test(e.title || "") && new Date(e.starts_at) >= from && new Date(e.starts_at) < to)) return null;
   return { wed, notice: new Date(y, 1, wed.getDate() - 14) };
 }
+// New announcements since this device last opened or dismissed the bar at the top of Home. The first
+// time on a device, only posts from the last 14 days count, so new members aren't sent to old news.
+const annKey = () => "annSeen:" + S.me.id;
+function newAnnouncements(anns) {
+  if (!localStorage.getItem(annKey())) localStorage.setItem(annKey(), Date.now() - 14 * 864e5);
+  const seen = +localStorage.getItem(annKey());
+  return anns.filter(a => new Date(a.created_at) > seen).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+}
 async function viewHome(ws = false) {
   // Everything Home needs is requested at the same time, so a slow cell signal costs one wait, not eight in a row.
   const B = isBoard(), none = () => [];
@@ -861,6 +869,7 @@ async function viewHome(ws = false) {
   const bvToVote = bvAll.filter(v => v.status === "open" && !bvMine.some(b => b.vote_id === v.id));
   const needCount = needs.length + reqWaiting.length + pending.length + iaAsks.length + iaNobody.length + bargainWaiting + bvToVote.length;
   const waiting = polls.filter(p => p.status === "open" && !p.my_receipt);
+  const annNew = ws ? [] : newAnnouncements(anns), annIds = new Set(annNew.map(a => a.id));
   const hour = new Date().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const showInstall = !isStandalone() && !localStorage.getItem("hideInstall");
@@ -919,6 +928,7 @@ async function viewHome(ws = false) {
   return {
     body: ws ? zone : html`
       <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
+      ${annNew.length ? html`<div class="ann-bar" id="annBar"><button type="button" class="ann-go" id="annGo"><span class="ann-new">${annNew.length > 1 ? annNew.length + " new" : "New"}</span><span class="ann-t">${annNew[0].title}</span><span class="ann-read">${annNew.length > 1 ? "See all" : "Read"} ›</span></button><button type="button" class="ann-x" id="annX" aria-label="Dismiss new announcement notice">✕</button></div>` : ""}
       <div class="home-top">
       ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
       ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
@@ -959,10 +969,10 @@ async function viewHome(ws = false) {
       </div>
       <div class="phone-only">${nextCard}</div>
       </div><div class="home-news">
-      <div class="section-title"><h2>Announcements</h2>${isBoard() ? html`<button class="btn btn-sm btn-primary" id="newAnn">+ New</button>` : ""}</div>
+      <div class="section-title" id="annHead"><h2>Announcements</h2>${isBoard() ? html`<button class="btn btn-sm btn-primary" id="newAnn">+ New</button>` : ""}</div>
       ${anns.length ? anns.map(a => html`
         <article class="card ${a.pinned ? "pinned" : ""}" data-ann="${a.id}">
-          <div class="meta">${a.pinned ? html`<span class="badge b-gold">Pinned</span>` : ""}<span>${nameOf(a.author_id)}</span><span>·</span><span>${ago(a.created_at)}</span></div>
+          <div class="meta">${annIds.has(a.id) ? html`<span class="badge b-rejected">New</span>` : ""}${a.pinned ? html`<span class="badge b-gold">Pinned</span>` : ""}<span>${nameOf(a.author_id)}</span><span>·</span><span>${ago(a.created_at)}</span></div>
           <h2>${a.title}</h2><div class="body clamp">${text(a.body)}</div>
           ${isBoard() ? html`<div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-pin="${a.id}" data-v="${a.pinned ? "" : "1"}">${a.pinned ? "Unpin" : "Pin to top"}</button><button class="btn btn-sm btn-danger" data-del="${a.id}">Delete</button></div>` : ""}
         </article>`) : html`<div class="empty">No announcements yet.</div>`}</div>`,
@@ -982,6 +992,16 @@ async function viewHome(ws = false) {
       $("#hideInst", root)?.addEventListener("click", () => { localStorage.setItem("hideInstall", "1"); render(); });
       $("#iaGetRep", root)?.addEventListener("click", repRequestForm);
       $$(".body.clamp", root).forEach(b => b.addEventListener("click", () => b.classList.toggle("clamp")));
+      const annDone = () => { if (!viewAs()) localStorage.setItem(annKey(), new Date(annNew[0].created_at).getTime() + 1); $("#annBar", root)?.remove(); };
+      $("#annX", root)?.addEventListener("click", annDone);
+      $("#annGo", root)?.addEventListener("click", () => {
+        annDone();
+        const one = annNew.length === 1 && $(`[data-ann="${annNew[0].id}"]`, root);
+        if (one) $(".body", one).classList.remove("clamp");
+        (one || $("#annHead", root)).scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
+      });
+      // Tapping the one new post itself counts as opening it.
+      if (annNew.length === 1) $(`[data-ann="${annNew[0].id}"] .body`, root)?.addEventListener("click", annDone);
       $("#newAnn", root)?.addEventListener("click", newAnnouncement);
       $$("[data-pin]", root).forEach(b => b.onclick = async () => { await api.announcements.setPinned(b.dataset.pin, !!b.dataset.v); render(); });
       $$("[data-del]", root).forEach(b => b.onclick = async () => { if (await confirmBox("Delete announcement?", "This removes it for everyone.", "Delete", true)) { await api.announcements.remove(b.dataset.del); render(); } });
