@@ -336,20 +336,22 @@ async function render() {
   const h = location.hash || "#/home";
   const route = ROUTES.find(([re]) => re.test(h));
   const tab = TAB_OF(h);
-  app.innerHTML = rend(html`${demoBar()}${previewBar()}<header class="topbar" id="top"></header><main id="view"><div class="spinner"></div></main>
+  app.innerHTML = rend(html`${demoBar()}${previewBar()}${webNav(h)}<header class="topbar" id="top"></header><main id="view" data-page="${h.replace(/^#\/?/, "").split("/")[0] || "home"}"><div class="spinner"></div></main>
+    ${webFooter()}
     <nav class="tabbar" id="tabs" aria-label="Main">
       <a href="#/home" data-tab="home">${I.home}Home</a><a href="#/votes" data-tab="votes">${I.vote}Votes</a>
       ${isBoard() ? "" : html`<a href="#/board" data-tab="ask">${I.board}Ask</a>`}<a href="#/community" data-tab="community">${I.community}Message Board</a>
       <a href="#/more" data-tab="more">${I.more}More</a></nav>`);
   $$("#tabs a").forEach(a => a.classList.toggle("active", a.dataset.tab === tab));
-  bindDemo(); paintTabs();
+  bindDemo(); bindWebNav(); paintTabs();
   let v;
   try { v = await (route ? route[1](h.match(route[0])) : viewHome()); }
   catch (e) { console.error(e); v = { title: "Error", back: true, body: html`<div class="err">${e.message || "Something went wrong."}</div>` }; }
   if (seq !== renderSeq) return;
+  $("#top").classList.toggle("is-tab", !v.back);
   $("#top").innerHTML = rend(v.back
     ? html`<button class="back" id="backBtn" aria-label="Back">${I.back}</button><div class="grow"><div class="t1">${v.title}</div></div>`
-    : html`${I.logo}<div class="grow"><div class="t1">${C.appName}</div><div class="t2">${C.unitName}</div></div>`);
+    : html`${I.logo}<div class="grow"><div class="t1">${C.appName}</div><div class="t2">${C.unitName}</div></div>${WEB_TITLE[tab] ? html`<h1 class="web-title">${WEB_TITLE[tab]}</h1>` : ""}`);
   $("#backBtn")?.addEventListener("click", () => history.length > 1 ? history.back() : (location.hash = "#/home"));
   const main = $("#view"); main.innerHTML = rend(v.body); v.mount && v.mount(main);
   window.scrollTo(0, 0);
@@ -359,7 +361,43 @@ async function render() {
 function paintTabs() {
   const set = (tab, n) => { const a = $(`#tabs a[data-tab="${tab}"]`); if (!a) return; a.querySelector(".pip")?.remove(); if (n > 0) a.insertAdjacentHTML("beforeend", `<span class="pip">${n}</span>`); };
   set("votes", S.counts.votes); set("ask", S.counts.board); set("more", S.counts.mod);
+  const web = { votes: S.counts.votes, msgs: S.counts.board, bchat: S.counts.bchat, admin: S.counts.mod, board: (S.counts.board || 0) + (S.counts.bchat || 0) + (S.counts.mod || 0) };
+  $$("#webnav [data-n]").forEach(e => { const n = web[e.dataset.n] || 0; e.textContent = n || ""; e.hidden = !n; });
 }
+
+// ---------- Website look on computers ----------
+// The same pages, with a menu across the top and a footer. css/app.css shows these only in a wide window
+// with a mouse; phones and tablets keep the bottom buttons.
+const WEB_TITLE = { votes: "Votes", ask: "Message the board", more: "More" };
+function webNav(h) {
+  const on = href => h === href || h.startsWith(href + "/") || (href === "#/home" && /^#?\/?$/.test(h));
+  const link = ([href, label, n]) => html`<a href="${href}" class="${on(href) ? "active" : ""}">${label}${n ? html` <span class="wn-pip" data-n="${n}" hidden></span>` : ""}</a>`;
+  const main = [["#/home", "Home"], ["#/votes", "Votes", "votes"], ...(isBoard() ? [] : [["#/messages", "Messages"]]), ["#/community", "Message Board"], ["#/docs", "Documents"], ["#/events", "Events"]];
+  const board = [["#/messages", "Messages", "msgs"], ["#/boardchat", "Board chat", "bchat"], ["#/bvotes", "Board votes"], ["#/discipline", "Discipline"], ["#/forms", "Board forms"], ["#/surveys", "Surveys"], ["#/admin", "Admin", "admin"]];
+  const more = [["#/directory", "Board directory"], ["#/reps", "Peer Support"], ["#/guides", "What do I do now?"], ["#/bargain", "2027 Bargaining Priorities"], ["#/decisions", "Board decisions"], ["#/share", "Invite a coworker"], ["#/about", "How voting & privacy work"]];
+  const menu = (label, items, n) => html`<details class="wn-menu"><summary class="${items.some(i => on(i[0])) ? "active" : ""}">${label}${n ? html` <span class="wn-pip" data-n="${n}" hidden></span>` : ""}</summary><div class="wn-drop">${items.map(link)}</div></details>`;
+  return html`<header class="webnav" id="webnav"><div class="wn-in">
+    <a class="wn-brand" href="#/home" aria-label="${C.appName} home">${I.logo}<span>${C.appName}</span></a>
+    <nav class="wn-links" aria-label="Site menu">${main.map(link)}${isBoard() ? menu("Board only", board, "board") : ""}${menu("More", more)}</nav>
+    <details class="wn-menu wn-me"><summary aria-label="My account">${photoOf(S.me.avatar_path, S.me.full_name, 34)}<span>${firstName(S.me)}</span></summary><div class="wn-drop">
+      ${[["#/profile", "My profile & password"], ["#/card", "Member card"], ["#/notifications", "Notifications"], ["#/install", "Get the app on your phone"]].map(link)}
+      ${realAdmin() && !DEMO ? html`<button type="button" id="wnView">View app as…</button>` : ""}
+      ${S.secOfficer && !viewAs() ? link(["#/security", "Security monitor"]) : ""}
+      <button type="button" id="wnOut">Sign out</button></div></details>
+  </div></header>`;
+}
+function webFooter() {
+  return html`<footer class="webfoot"><div class="wf-in"><div><b>${C.appName}</b><div>${C.unitName}</div></div>
+    <nav aria-label="Footer"><a href="#/directory">Contact the board</a><a href="#/about">How voting &amp; privacy work</a><a href="#/install">Get the app on your phone</a></nav></div></footer>`;
+}
+function bindWebNav() {
+  $("#wnView")?.addEventListener("click", viewAsDialog);
+  $("#wnOut")?.addEventListener("click", signOutNow);
+}
+// One menu open at a time. Clicking elsewhere, picking a link or pressing Escape closes it.
+document.addEventListener("click", e => $$("#webnav details[open]").forEach(d => { if (!d.contains(e.target) || e.target.closest(".wn-drop")) d.open = false; }));
+document.addEventListener("keydown", e => { if (e.key !== "Escape") return; const d = $("#webnav details[open]"); if (d) { d.open = false; $("summary", d).focus(); } });
+async function signOutNow() { if (!await clearReportDrafts()) return; await unsubscribePush(); await api.signOut(); location.hash = "#/home"; }
 function bindDemo() {
   $("#pvExit")?.addEventListener("click", () => setViewAs(null));
   const pv = $("#pvRole"); if (pv) pv.onchange = () => setViewAs(pv.value);
@@ -373,8 +411,10 @@ function bindDemo() {
 // =====================================================================
 function renderAuth() {
   const recovering = S.recovery;
-  app.innerHTML = rend(html`${demoBar()}<div class="auth">
-    <div class="brand">${I.logo}<h1>${C.appName}</h1><p>${C.unitName}</p></div>
+  app.innerHTML = rend(html`${demoBar()}<div class="auth auth-split">
+    <div class="brand">${I.logo}<h1>${C.appName}</h1><p>${C.unitName}</p>
+      <div class="auth-about"><p>The members-only site for our union. Sign in to:</p>
+        <ul><li>${I.bell}<span>Read union news and see upcoming events</span></li><li>${I.vote}<span>Vote by secret ballot</span></li><li>${I.mail}<span>Message the board privately</span></li><li>${I.doc}<span>Search the contract, By-Laws and policies</span></li></ul></div></div>
     <div class="panel" id="panel"></div>
     <div class="trust"><span>${I.lock} Members only</span><span>${I.shield} Secret ballot voting</span><span>${I.check} No ads, never sold</span></div>
   </div>`);
@@ -702,12 +742,13 @@ async function viewHome() {
   const pushOff = ["off", "blocked", "install-first"].includes(pst);
   return {
     body: html`
-      <h1 style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>
+      <h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>
+      <div class="home-top">
       ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
-      ${showInstall ? html`<div class="card install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
+      ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
         <div class="btn-row" style="margin-top:12px"><a class="btn btn-sm btn-primary" href="#/install">Show me how</a><button class="btn btn-sm btn-ghost" id="hideInst">Not now</button></div></div>` : ""}
       ${isBoard() && !S.me.title ? html`<a class="card install tap" href="#/profile"><div class="row"><div class="icon-bubble">${I.user}</div><div class="grow"><b>Finish your Board directory listing</b><div class="small muted">Add your title, phone and contact info so members know how to reach you.</div></div></div></a>` : ""}
-      ${pushOff ? html`<div class="card notif-off"><div class="row"><div class="icon-bubble">${I.bell}</div><div class="grow"><b>Notifications are off</b><div class="small muted">${pst === "install-first" ? "On iPhone, add the app to your home screen first, then turn them on." : pst === "blocked" ? "They're blocked in your phone settings. Tap to see how to allow them." : "You won't get an alert when a vote opens or the board replies."}</div></div></div>
+      ${pushOff ? html`<div class="card notif-off"><div class="row"><div class="icon-bubble">${I.bell}</div><div class="grow"><b>Notifications are off</b><div class="small muted">${pst === "install-first" ? "On iPhone, add the app to your home screen first, then turn them on." : pst === "blocked" ? "They're blocked in your " + (matchMedia("(pointer: coarse)").matches ? "phone" : "browser") + " settings. Tap to see how to allow them." : "You won't get an alert when a vote opens or the board replies."}</div></div></div>
         ${pst === "off" ? html`<button class="btn btn-primary btn-block" id="homePush" style="margin-top:10px">${I.bell} Turn on notifications</button>` : html`<a class="btn btn-primary btn-block" href="#/setup" style="margin-top:10px">Show me how</a>`}</div>` : ""}
       ${iaRep.map(r => r.rep_name ? html`<div class="card ia-rep-card covered"><div class="row" style="gap:10px;align-items:flex-start"><div class="icon-bubble">${I.shield}</div><div class="grow">
           <div class="small muted">Your IA · ${iaWhen(r.interview_at)}</div><b>Your Union Rep: ${r.rep_name}</b>
@@ -767,6 +808,7 @@ async function viewHome() {
           ${tileBtn("#/admin", I.gear, "Admin", reqWaiting.length + (isAdmin() ? pending.length : 0))}
         </div>
       </section>` : ""}
+      </div><div class="home-side">
       <a class="card tap row bg-cta" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
       ${S.counts.surveys ? html`<a class="card tap row" href="#/surveys" style="gap:10px">${I.survey}<div class="grow"><b>A survey is waiting for you</b><div class="small muted">Anonymous · a few minutes</div></div>${I.chev}</a>` : ""}
       <div class="section-title" style="margin-top:14px"><h2>Member services</h2></div>
@@ -784,13 +826,14 @@ async function viewHome() {
       </div>
       ${nextEvent ? html`<a class="card tap row" href="#/events" style="gap:12px"><div class="datebox"><b>${new Date(nextEvent.starts_at).getDate()}</b><span>${new Date(nextEvent.starts_at).toLocaleDateString(undefined, { month: "short" })}</span></div>
         <div class="grow"><div class="small muted">NEXT EVENT</div><b>${nextEvent.title}</b><div class="small muted">${eventWhen(nextEvent)}${nextEvent.location ? " · " + nextEvent.location : ""}</div></div>${I.chev}</a>` : ""}
+      </div><div class="home-news">
       <div class="section-title"><h2>Announcements</h2>${isBoard() ? html`<button class="btn btn-sm btn-primary" id="newAnn">+ New</button>` : ""}</div>
       ${anns.length ? anns.map(a => html`
         <article class="card ${a.pinned ? "pinned" : ""}" data-ann="${a.id}">
           <div class="meta">${a.pinned ? html`<span class="badge b-gold">Pinned</span>` : ""}<span>${nameOf(a.author_id)}</span><span>·</span><span>${ago(a.created_at)}</span></div>
           <h2>${a.title}</h2><div class="body clamp">${text(a.body)}</div>
           ${isBoard() ? html`<div class="btn-row" style="margin-top:10px"><button class="btn btn-sm btn-ghost" data-pin="${a.id}" data-v="${a.pinned ? "" : "1"}">${a.pinned ? "Unpin" : "Pin to top"}</button><button class="btn btn-sm btn-danger" data-del="${a.id}">Delete</button></div>` : ""}
-        </article>`) : html`<div class="empty">No announcements yet.</div>`}`,
+        </article>`) : html`<div class="empty">No announcements yet.</div>`}</div>`,
     mount(root) {
       startupPopup({ B, threadsAll, chatAll, chatUnread, polls, bvAll, bvMine, iaAsks, reqs, dmNew });
       $$('.bz-tiles a[href="#/board"]', root).forEach(a => a.addEventListener("click", () => { threadFilter = "waiting"; }));
@@ -1941,7 +1984,7 @@ function viewMore() {
       </div>
       <p class="center small muted">${C.appName} · ${DEMO ? "Demo" : "Secure connection"}</p>`,
     mount(root) { $$('a[href="#viewas"]', root).forEach(a => a.onclick = e => { e.preventDefault(); viewAsDialog(); });
-      $("#so", root).onclick = async () => { if (!await clearReportDrafts()) return; await unsubscribePush(); await api.signOut(); location.hash = "#/home"; }; }
+      $("#so", root).onclick = signOutNow; }
   };
 }
 

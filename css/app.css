@@ -694,3 +694,94 @@ textarea.grows { field-sizing: content; max-height: none; }
 .bf-add span { display: block; color: var(--muted); font-size: .82rem; }
 .bf-remove { display: block; margin: 14px auto 0; padding: 10px; border: 0; background: none; color: var(--red); font-family: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; }
 @media (max-width: 350px) { .bf-acts { flex-wrap: wrap; } .bf-acts .btn { flex: 1; } .bf-acts .bf-open { flex-basis: 100%; } }
+
+/* ---------- Website look on computers ----------
+   Only in a wide window with a mouse. Phones and tablets never match this, so they keep the app look. */
+.webnav, .webfoot, .auth-about, .web-title { display: none; }
+@media (min-width: 1000px) and (hover: hover) and (pointer: fine) {
+  :root { --tabbar: 0px; --page: 1160px; }
+  .tabbar { display: none; }
+  #app { min-height: 100vh; display: flex; flex-direction: column; }
+  #app > * { flex: none; }
+
+  /* Menu across the top */
+  .webnav { display: block; position: sticky; top: 0; z-index: 40; background: var(--navy); color: #fff; border-bottom: 3px solid var(--gold); }
+  .wn-in { max-width: var(--page); margin: 0 auto; padding: 0 24px; height: 68px; display: flex; align-items: center; gap: 20px; }
+  .wn-brand { display: flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; font-weight: 700; font-size: 1.05rem; line-height: 1.2; text-wrap: balance; }
+  .wn-brand .logo { width: 44px; height: 44px; flex: none; }
+  .wn-links { flex: 1; display: flex; justify-content: flex-end; align-self: stretch; }
+  .wn-links > a, .wn-menu > summary { display: flex; align-items: center; gap: 6px; height: 68px; padding: 3px 12px 0; color: #dbe4f2; text-decoration: none; font-size: .94rem; font-weight: 600; white-space: nowrap; cursor: pointer; list-style: none; border-bottom: 3px solid transparent; }
+  .wn-menu > summary::-webkit-details-marker { display: none; }
+  .wn-menu > summary::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 2px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .wn-links > a:hover, .wn-menu > summary:hover, .wn-menu[open] > summary { color: #fff; background: rgba(255,255,255,.08); }
+  .wn-links > a.active, .wn-menu > summary.active { color: #fff; border-bottom-color: var(--gold); }
+  .wn-links > a:focus-visible, .wn-menu > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: -4px; }
+  .wn-menu { position: relative; }
+  .wn-drop { position: absolute; top: 100%; right: 0; min-width: 240px; padding: 6px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 0 0 12px 12px; box-shadow: 0 12px 30px rgba(5,12,25,.25); }
+  .wn-drop a, .wn-drop button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: none; color: var(--text); font-family: inherit; font-size: .92rem; font-weight: 600; line-height: 1.5; text-align: left; text-decoration: none; cursor: pointer; }
+  .wn-drop a:hover, .wn-drop button:hover { background: var(--bg); }
+  .wn-drop a.active { background: var(--gold-soft); }
+  .wn-pip { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: .7rem; line-height: 18px; text-align: center; }
+  .wn-pip[hidden] { display: none; }
+
+  /* Page heading: the app's title bar becomes a normal heading on the page */
+  .topbar { position: static; width: 100%; max-width: 900px; margin: 0 auto; padding: 30px 24px 4px; background: none; color: var(--text); box-shadow: none; }
+  .topbar:empty, .topbar.is-tab:not(:has(.web-title)) { display: none; }
+  .topbar.is-tab > :not(.web-title) { display: none; }
+  .web-title { display: block; margin: 0; font-size: 1.75rem; }
+  .topbar .t1 { font-size: 1.75rem; line-height: 1.25; }
+  .topbar .grow > div { white-space: normal; }
+  .topbar .back { color: var(--muted); width: 38px; height: 38px; padding: 0; justify-content: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); }
+  .topbar .back:hover { color: var(--text); }
+
+  main { width: 100%; max-width: 900px; padding: 20px 24px 56px; }
+  #app > main { flex: 1 0 auto; }
+  .card { padding: 20px; }
+  .card.list { padding: 0; }
+  .card.tap:hover, .tile:hover { border-color: var(--navy-3); box-shadow: 0 4px 14px rgba(16,24,40,.12); }
+  .list a.item:hover, .list button.item:hover { background: var(--bg); }
+  main .btn-block { width: fit-content; min-width: 240px; }
+  main > .btn-block + .center { text-align: left; }
+  .bf-edit { margin-left: auto; }
+  .bz-msg .grow { flex: 1; min-width: 0; }
+  .rr-save { top: 80px; }
+  .wn-me .avatar { box-shadow: 0 0 0 2px var(--gold); }
+
+  /* Board directory: two listings side by side */
+  main[data-page="directory"] { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; align-content: start; }
+  main[data-page="directory"] > :not(.card), main[data-page="directory"] > .card.tap { grid-column: 1 / -1; }
+
+  /* Home: news and alerts on the left, member services on the right */
+  main[data-page="home"] { max-width: var(--page); padding-top: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; grid-template-rows: auto auto 1fr; column-gap: 28px; }
+  main[data-page="home"] > .spinner { grid-column: 1 / -1; }
+  .home-hi { grid-column: 1 / -1; margin: 0 0 24px !important; padding: 34px 0; font-size: 2rem; color: #fff; background: var(--navy-2); border-image: linear-gradient(var(--navy-2), var(--navy-2)) fill 0 // 0 100vmax; }
+  .home-top { grid-column: 1; grid-row: 2; }
+  .home-news { grid-column: 1; grid-row: 3; }
+  .home-side { grid-column: 2; grid-row: 2 / span 2; }
+  .home-top > :first-child, .home-side > :first-child { margin-top: 0; }
+  .home-install { display: none; }
+  .home-side .tiles { grid-template-columns: 1fr 1fr; }
+
+  /* Footer */
+  .webfoot { display: block; background: var(--navy); color: #c6d2e4; font-size: .88rem; }
+  .wf-in { max-width: var(--page); margin: 0 auto; padding: 26px 24px; display: flex; justify-content: space-between; align-items: center; gap: 24px; }
+  .webfoot b { color: #fff; }
+  .webfoot nav { display: flex; gap: 22px; }
+  .webfoot a { color: #dbe4f2; }
+
+  /* Sign in: about the Hub on the left, the sign-in box on the right */
+  #app > .auth { flex: 1 0 auto; min-height: 0; }
+  .auth-split { display: grid; grid-template-columns: minmax(0, 520px) 420px; grid-template-rows: auto auto; justify-content: center; align-content: center; align-items: center; column-gap: 88px; padding: 48px 40px; }
+  .auth-split .brand { text-align: left; margin: 0; }
+  .auth-split .brand h1 { font-size: 2.5rem; margin-top: 18px; }
+  .auth-split .brand > p { font-size: 1.1rem; }
+  .auth-split .panel { padding: 28px; }
+  .auth-split .trust { grid-column: 1 / -1; margin-top: 44px; max-width: none; }
+  .auth-about { display: block; margin-top: 28px; font-size: 1.05rem; }
+  .auth-about ul { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+  .auth-about li { display: flex; align-items: center; gap: 12px; }
+  .auth-about li svg { width: 22px; height: 22px; flex: none; color: var(--gold); }
+}
+@media (min-width: 1000px) and (max-width: 1179px) and (hover: hover) and (pointer: fine) {
+  .wn-brand span { display: none; }
+}
