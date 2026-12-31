@@ -783,6 +783,14 @@ textarea.grows { field-sizing: content; max-height: none; }
   .hb-big small { font-size: .9rem; font-weight: 600; opacity: .8; }
   .hero-box.hot .hb-big { font-size: 1.6rem; line-height: 1.5; }
   .hb-line { font-size: .86rem; line-height: 1.4; color: #cfdaea; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* The bargaining question: solid gold, so it stands out from the dark boxes beside it */
+  .hero-box.ask { flex-grow: 1.2; border-color: #f0d272; background: linear-gradient(135deg, #f3d778, #d3aa2c); color: #0b2545; box-shadow: 0 6px 22px rgba(230,198,89,.3); }
+  .hero-box.ask:hover { background: linear-gradient(135deg, #f8e08c, #dcb63c); box-shadow: 0 10px 28px rgba(230,198,89,.45); }
+  .hero-box.ask:focus-visible { outline-color: #fff; }
+  .ask .hb-label { color: #0b2545; }
+  .hb-ask { margin: 4px 0 8px; font-size: 1.12rem; font-weight: 800; line-height: 1.25; }
+  .hb-go { display: flex; align-items: center; gap: 4px; margin-top: auto; font-size: .9rem; font-weight: 700; }
+  .hb-go .chev { width: 16px; height: 16px; color: inherit; transition: transform .18s ease; } .ask:hover .hb-go .chev { transform: translateX(4px); }
   .hb-dot { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; animation: pulse 1.6s infinite; }
 
   .hero-card { grid-column: 2; grid-row: 1 / span 2; display: block; perspective: 900px; color: #fff; text-decoration: none; }
@@ -847,6 +855,7 @@ textarea.grows { field-sizing: content; max-height: none; }
 @media (min-width: 1000px) and (max-width: 1179px) and (hover: hover) and (pointer: fine) {
   .wn-brand span { display: none; }
   .hero-box.hot .hb-big small { display: none; }
+  .hero-box.ask { flex-grow: 1; padding-left: 13px; padding-right: 10px; } .hb-ask { font-size: 1.05rem; }
   .home-hero, main[data-page="home"] { grid-template-columns: minmax(0, 1fr) 310px; }
   .auth-split { column-gap: 48px; }
   .auth-split .brand h1 { font-size: 2.1rem; }

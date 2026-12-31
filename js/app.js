@@ -446,7 +446,7 @@ function heroExtras(events, polls) {
       ${ev ? box("#/events", /meeting/i.test(ev.title) ? "Next meeting" : "Next event", evDays === 0 ? "Today" : evDays, evDays === 0 ? "" : evDays === 1 ? "day" : "days", html`${ev.title}<br>${new Date(ev.starts_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`) : ""}
       ${todo ? box("#/votes/" + todo.id, html`<i class="hb-dot"></i>Vote open`, html`<span data-ends="${todo.closes_at}">${countdown(todo.closes_at)}</span>`, "left", todo.title, "hot")
         : open.length ? box("#/votes", "Open votes", "Done", "", "You've voted on everything that's open.") : ""}
-      ${box("#/bargain", "Bargaining", "2027", "priorities", "See suggestions and add your own")}
+      <a class="hero-box ask" href="#/bargain"><span class="hb-label">2027 Bargaining</span><span class="hb-ask">What do you want in your next contract?</span><span class="hb-go">Add your ideas ${I.chev}</span></a>
     </div>
     <a class="hero-card" href="#/card" aria-label="Open my member card"><span class="hc-in">
       <span class="hc-top">${I.logo}<span><b>${C.shortName}</b><small>${C.unitName}</small></span></span>
