@@ -433,21 +433,20 @@ function paintTabs() {
 // ---------- Website look on computers ----------
 // The same pages, with a menu across the top and a footer. css/app.css shows these only in a wide window
 // with a mouse; phones and tablets keep the bottom buttons.
-// The banner on Home (computers only): what's coming up, open votes, the contract and the member's own card.
+// The banner on Home (computers only): what's coming up, open votes, bargaining priorities and the member's own card.
 const daysTo = d => { const a = new Date(d), n = new Date(); return Math.round((new Date(a.getFullYear(), a.getMonth(), a.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5); };
 function heroExtras(events, polls) {
   const now = Date.now(), soon = events.filter(e => new Date(e.ends_at || e.starts_at) >= now), ev = soon.find(e => /meeting/i.test(e.title)) || soon[0];
   const open = polls.filter(p => p.status === "open"), todo = open.filter(p => !p.my_receipt).sort((a, b) => new Date(a.closes_at) - new Date(b.closes_at))[0];
   const box = (href, label, big, unit, line, cls = "") => html`<a class="hero-box ${cls}" href="${href}"><span class="hb-label">${label}</span><span class="hb-big">${big}${unit ? html` <small>${unit}</small>` : ""}</span><span class="hb-line">${line}</span></a>`;
   const evDays = ev && Math.max(0, daysTo(ev.starts_at));
-  const [cy, cm, cd] = (C.contractEnds || "").split("-").map(Number), ends = cy && new Date(cy, cm - 1, cd), left = ends ? daysTo(ends) : -1;
   const since = /^(\d{4})-(\d{2})-(\d{2})/.exec(S.me.seniority_date || ""), n = new Date();
   const yrs = since ? n.getFullYear() - since[1] - (n.getMonth() + 1 < +since[2] || (n.getMonth() + 1 === +since[2] && n.getDate() < +since[3]) ? 1 : 0) : null;
   return html`<div class="hero-live">
       ${ev ? box("#/events", /meeting/i.test(ev.title) ? "Next meeting" : "Next event", evDays === 0 ? "Today" : evDays, evDays === 0 ? "" : evDays === 1 ? "day" : "days", html`${ev.title}<br>${new Date(ev.starts_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`) : ""}
       ${todo ? box("#/votes/" + todo.id, html`<i class="hb-dot"></i>Vote open`, html`<span data-ends="${todo.closes_at}">${countdown(todo.closes_at)}</span>`, "left", todo.title, "hot")
         : open.length ? box("#/votes", "Open votes", "Done", "", "You've voted on everything that's open.") : ""}
-      ${left >= 0 ? box("#/library/CBA", "Our contract", left === 0 ? "Today" : left, left === 0 ? "" : left === 1 ? "day left" : "days left", html`Ends ${ends.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}`) : ""}
+      ${box("#/bargain", "Bargaining", "2027", "priorities", "See suggestions and add your own")}
     </div>
     <a class="hero-card" href="#/card" aria-label="Open my member card"><span class="hc-in">
       <span class="hc-top">${I.logo}<span><b>${C.shortName}</b><small>${C.unitName}</small></span></span>
@@ -950,7 +949,7 @@ async function viewHome(ws = false) {
       ${zone}
       ${isBoard() ? html`<a class="card tap row bw-link desk-only" href="#/workspace"><div class="icon-bubble">${I.lock}</div><div class="grow"><b>Board workspace</b><div class="small">${[needCount ? `${needCount} need${needCount === 1 ? "s" : ""} a response` : "Nothing needs a response", openCases ? `${openCases} open IA case${openCases === 1 ? "" : "s"}` : "", annualMeetingDue(events) ? "February meeting not scheduled" : ""].filter(Boolean).join(" · ")}</div></div>${I.chev}</a>` : ""}
       </div><div class="home-side">
-      <a class="card tap row bg-cta" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
+      <a class="card tap row bg-cta phone-only" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><b>2027 Bargaining Priorities</b><div class="small">Read members' suggestions and add your own</div></div>${I.chev}</a>
       ${S.counts.surveys ? html`<a class="card tap row" href="#/surveys" style="gap:10px">${I.survey}<div class="grow"><b>A survey is waiting for you</b><div class="small muted">Anonymous · a few minutes</div></div>${I.chev}</a>` : ""}
       ${nextEvent ? html`<div class="desk-only">${nextCard}</div>` : ""}
       </div><div class="home-svc">

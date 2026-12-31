@@ -806,8 +806,10 @@ textarea.grows { field-sizing: content; max-height: none; }
   .home-top { grid-column: 1; grid-row: 4; }
   .home-news { grid-column: 1; grid-row: 5; }
   .home-side { grid-column: 2; grid-row: 4 / span 2; }
-  .home-top > :first-child, .home-side > :first-child { margin-top: 0; }
-  .home-install { display: none; }
+  .home-top > :first-child, .home-side > :first-child, .home-side > .phone-only + *, .home-side > .phone-only + .desk-only > .card { margin-top: 0; }
+  /* Nothing in the side column: news takes the full width */
+  main[data-page="home"]:not(:has(.home-side > :not(.phone-only))) :is(.home-top, .home-news) { grid-column: 1 / -1; }
+  .home-install, .home-side > .bg-cta { display: none; }
   /* Member services: a full-width band right under the banner. Pages already in the top menu aren't repeated. */
   .home-svc .section-title { display: none; }
   .home-svc .tiles { grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0; }
