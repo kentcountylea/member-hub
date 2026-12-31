@@ -470,7 +470,12 @@ input[type="date"]::-webkit-date-and-time-value, input[type="datetime-local"]::-
 .ok-card { border-left: 4px solid var(--green); }
 
 /* Bargaining priorities */
-.bg-cta { gap: 12px; border: 2px solid var(--gold); background: linear-gradient(135deg, rgba(201,162,39,.16), transparent); }
+/* The bargaining question near the top of Home on phones and tablets (computers have it in the banner) */
+.card.bg-cta { gap: 12px; border: 1px solid #f0d272; background: linear-gradient(135deg, #f3d778, #d3aa2c); color: #0b2545; box-shadow: 0 4px 14px rgba(201,162,39,.35); }
+.bg-cta b { display: block; font-size: 1.1rem; font-weight: 800; line-height: 1.25; }
+.bg-cta-k { display: block; margin-bottom: 2px; font-size: .74rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.bg-cta-go { display: block; margin-top: 4px; font-size: .9rem; font-weight: 700; }
+.bg-cta .chev { color: inherit; }
 .bg-cta-ico { font-size: 1.7rem; line-height: 1; }
 .bg-hero { border-top: 4px solid var(--gold); }
 .bg-hero h2 { margin: 0 0 6px; }
@@ -814,10 +819,10 @@ textarea.grows { field-sizing: content; max-height: none; }
   .home-top { grid-column: 1; grid-row: 4; }
   .home-news { grid-column: 1; grid-row: 5; }
   .home-side { grid-column: 2; grid-row: 4 / span 2; }
-  .home-top > :first-child, .home-side > :first-child, .home-side > .phone-only + *, .home-side > .phone-only + .desk-only > .card { margin-top: 0; }
+  .home-top > :first-child, .home-side > :first-child, .home-side > .desk-only:first-child > .card { margin-top: 0; }
   /* Nothing in the side column: news takes the full width */
-  main[data-page="home"]:not(:has(.home-side > :not(.phone-only))) :is(.home-top, .home-news) { grid-column: 1 / -1; }
-  .home-install, .home-side > .card.bg-cta.phone-only { display: none; }
+  main[data-page="home"]:not(:has(.home-side > *)) :is(.home-top, .home-news) { grid-column: 1 / -1; }
+  .home-install, .card.bg-cta.phone-only { display: none; }
   /* Member services: a full-width band right under the banner. Pages already in the top menu aren't repeated. */
   .home-svc .section-title { display: none; }
   .home-svc .tiles { grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 0; }

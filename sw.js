@@ -1,5 +1,5 @@
 // Service worker: offline support + push notifications.
-const CACHE = "union-app-v153";
+const CACHE = "union-app-v154";
 const SHELL = ["./", "index.html", "css/app.css", "js/app.js", "js/config.js", "js/api-supabase.js", "js/report-pdf.js", "icons/form-kclea.jpg", "icons/form-foplc.jpg", "vendor/supabase.js", "vendor/qrcode.js", "icons/icon-192.png", "icons/logo.png", "manifest.webmanifest"];
 const SHELL_URLS = new Set(SHELL.map(p => new URL(p, self.registration.scope).href));
 
