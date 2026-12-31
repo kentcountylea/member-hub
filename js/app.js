@@ -446,7 +446,7 @@ function heroExtras(events, polls) {
       ${ev ? box("#/events", /meeting/i.test(ev.title) ? "Next meeting" : "Next event", evDays === 0 ? "Today" : evDays, evDays === 0 ? "" : evDays === 1 ? "day" : "days", html`${ev.title}<br>${new Date(ev.starts_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`) : ""}
       ${todo ? box("#/votes/" + todo.id, html`<i class="hb-dot"></i>Vote open`, html`<span data-ends="${todo.closes_at}">${countdown(todo.closes_at)}</span>`, "left", todo.title, "hot")
         : open.length ? box("#/votes", "Open votes", "Done", "", "You've voted on everything that's open.") : ""}
-      <a class="hero-box ask" href="#/bargain"><span class="hb-label">2027 Bargaining</span><span class="hb-ask">What do you want in your next contract?</span><span class="hb-go">Add your ideas ${I.chev}</span></a>
+      <a class="hero-box ask" href="#/bargain"><span class="hb-label">Upcoming contract negotiations</span><span class="hb-ask">What would you like to see in our next contract?</span><span class="hb-go">Let the board know ${I.chev}</span></a>
     </div>
     <a class="hero-card" href="#/card" aria-label="Open my member card"><span class="hc-in">
       <span class="hc-top">${I.logo}<span><b>${C.shortName}</b><small>${C.unitName}</small></span></span>
@@ -928,7 +928,7 @@ async function viewHome(ws = false) {
     body: ws ? zone : html`
       <div class="home-hero"><h1 class="home-hi" style="margin-top:4px">${greet}, ${firstName(S.me)}</h1>${heroExtras(events, polls)}</div>
       ${annNew.length ? html`<div class="ann-bar" id="annBar"><button type="button" class="ann-go" id="annGo"><span class="ann-new">${annNew.length > 1 ? annNew.length + " new" : "New"}</span><span class="ann-t">${annNew[0].title}</span><span class="ann-read">${annNew.length > 1 ? "See all" : "Read"} ›</span></button><button type="button" class="ann-x" id="annX" aria-label="Dismiss new announcement notice">✕</button></div>` : ""}
-      <a class="card tap row bg-cta phone-only" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><span class="bg-cta-k">2027 Bargaining</span><b>What do you want in your next contract?</b><span class="bg-cta-go">Add your ideas</span></div>${I.chev}</a>
+      <a class="card tap row bg-cta phone-only" href="#/bargain"><div class="bg-cta-ico">🤝</div><div class="grow"><span class="bg-cta-k">Upcoming contract negotiations</span><b>What would you like to see in our next contract?</b><span class="bg-cta-go">Let the board know</span></div>${I.chev}</a>
       <div class="home-top">
       ${isMyBirthday() ? html`<div class="card bday-card"><div class="bday-emoji">🎂</div><div class="grow"><b>Happy birthday, ${firstName(S.me)}!</b><div class="small">Wishing you a great day from your ${C.shortName} brothers and sisters.</div></div></div>` : ""}
       ${showInstall ? html`<div class="card install home-install"><div class="row"><div class="icon-bubble">${I.download}</div><div class="grow"><b>Add this app to your home screen</b><div class="small muted">One tap to open, and you'll get vote alerts.</div></div></div>
