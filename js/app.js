@@ -1788,6 +1788,20 @@ async function viewInbox() {
         : html`<div class="empty">${isBoard() ? "No direct messages yet." : "No messages from the board yet."}</div>`}`
   };
 }
+// Board members can delete one private message, or the whole conversation, for everyone.
+const delMsgBtn = m => isBoard() ? html` · <button type="button" class="link bc-del" data-delm="${m.id}">Delete</button>` : "";
+const delConvBtn = () => isBoard() ? html`<button type="button" class="btn btn-ghost btn-block btn-sm" id="delC" style="margin-top:10px">Delete this conversation</button>` : "";
+function wireMsgDelete(root, store, id, count) {
+  const gone = () => { toast("Conversation deleted"); location.hash = "#/messages"; };
+  $$("[data-delm]", root).forEach(b => b.onclick = async () => {
+    if (!await confirmBox("Delete this message?", count === 1 ? "It's the only message, so the whole conversation is removed for everyone in it. It can't be undone." : "It's removed for everyone in the conversation. It can't be undone.", "Delete", true)) return;
+    try { if (await store.removeMessage(b.dataset.delm)) gone(); else { toast("Message deleted"); render(); } } catch (e) { toast(e.message); }
+  });
+  $("#delC", root)?.addEventListener("click", async () => {
+    if (!await confirmBox("Delete this conversation?", "Every message in it is removed for everyone in the conversation, including the member. It can't be undone.", "Delete", true)) return;
+    try { await store.remove(id); gone(); } catch (e) { toast(e.message); }
+  });
+}
 async function viewDm(id) {
   const t = await api.dm.get(id);
   if (!t) return { title: "Message", back: true, body: html`<div class="empty">Conversation not found.</div>` };
@@ -1802,7 +1816,7 @@ async function viewDm(id) {
     return html`${sep}<div class="bc-msg ${mine ? "mine" : ""}">${mine ? "" : photoOf(who?.avatar_path, who?.full_name || nameOf(m.author_id), 32)}
       <div class="bc-bubble">${mine ? "" : html`<div class="bc-who">${nameOf(m.author_id)}${who?.title ? html` <span class="muted">· ${who.title}</span>` : ""}</div>`}
         <div class="body">${text(m.body)}</div>
-        <div class="bc-meta">${new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div></div></div>`;
+        <div class="bc-meta">${new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${delMsgBtn(m)}</div></div></div>`;
   };
   const who = t.mode === "group"
     ? html`<b>Group conversation.</b> Everyone listed sees every reply: ${[t.sender_id, ...others.filter(x => x !== t.sender_id)].map(nameOf).join(", ")}.`
@@ -1814,9 +1828,11 @@ async function viewDm(id) {
       <div class="secret-seal" style="margin-bottom:10px">${I.lock}<div>${who}</div></div>
       <div class="bc-thread">${t.messages.map(bubble)}</div>
       <form class="card bc-compose" id="dmf" data-keep="dm-${t.id}"><textarea id="dmb" required maxlength="5000" rows="3" placeholder="${iSent ? "Write a reply…" : `Reply to ${firstName(S.names.get(t.sender_id) || {}) || "the board"}…`}"></textarea>
-        <button class="btn btn-primary btn-block" style="margin-top:8px">Send</button></form>`,
+        <button class="btn btn-primary btn-block" style="margin-top:8px">Send</button></form>
+      ${delConvBtn()}`,
     mount(root) {
       $$(".bc-msg", root).pop()?.scrollIntoView({ block: "end" });
+      wireMsgDelete(root, api.dm, id, t.messages.length);
       $("#dmf", root).onsubmit = async e => {
         e.preventDefault(); const body = $("#dmb", root).value.trim(); if (!body) return;
         const mid = await busy(e.submitter, () => api.dm.reply(id, body)); api.push.notify("dm_reply", mid); render();
@@ -1987,10 +2003,12 @@ async function viewThread(id) {
   return {
     title: t.subject, back: true,
     body: html`<div class="meta">${t.status === "closed" ? html`<span class="badge b-closed">Closed</span>` : html`<span class="badge b-open">Open</span>`}${isBoard() ? html`<span>Started by <b>${nameOf(t.member_id)}</b></span>` : ""}${t.to_exec ? execBadge() : html`<span>${I.lock} ${toLabel(t)}</span>`}</div>
-      <div class="chat">${messages.map(m => html`<div class="bubble ${m.sender_id === S.me.id ? "mine" : ""}"><div class="who">${m.sender_id === S.me.id ? "You" : nameOf(m.sender_id)}${m.sender_id === S.me.id ? "" : boardTag(m.sender_id)}</div>${text(m.body)}<div class="when">${fmtDate(m.created_at)}</div></div>`)}</div>
+      <div class="chat">${messages.map(m => html`<div class="bubble ${m.sender_id === S.me.id ? "mine" : ""}"><div class="who">${m.sender_id === S.me.id ? "You" : nameOf(m.sender_id)}${m.sender_id === S.me.id ? "" : boardTag(m.sender_id)}</div>${text(m.body)}<div class="when">${fmtDate(m.created_at)}${delMsgBtn(m)}</div></div>`)}</div>
       ${t.status === "open" ? html`<form class="composer" id="rf" data-keep="thread-${t.id}"><textarea id="rb" placeholder="Write a reply…" required></textarea><button class="btn btn-primary btn-sm" style="min-height:44px">Send</button></form>` : html`<p class="center muted small">This conversation is closed.</p>`}
-      <div class="center" style="margin-top:14px">${isBoard() && t.awaiting_board && t.status === "open" && t.member_id !== S.me.id ? html`<button class="btn btn-sm btn-ghost" id="hd">✓ Handled, no reply needed</button> ` : ""}<button class="btn btn-sm btn-ghost" id="st">${t.status === "open" ? "Mark as resolved / close" : "Reopen conversation"}</button></div>`,
+      <div class="center" style="margin-top:14px">${isBoard() && t.awaiting_board && t.status === "open" && t.member_id !== S.me.id ? html`<button class="btn btn-sm btn-ghost" id="hd">✓ Handled, no reply needed</button> ` : ""}<button class="btn btn-sm btn-ghost" id="st">${t.status === "open" ? "Mark as resolved / close" : "Reopen conversation"}</button></div>
+      ${delConvBtn()}`,
     mount(root) {
+      wireMsgDelete(root, api.threads, id, messages.length);
       const f = $("#rf", root);
       if (f) f.onsubmit = async e => {
         e.preventDefault(); await busy(e.submitter, () => api.threads.reply(id, $("#rb", root).value.trim()));
@@ -4372,19 +4390,19 @@ async function viewSecurity() {
       <p class="small muted" style="margin-top:14px">Internet addresses identify a connection, not an exact place. Records are deleted after about 13 months.</p>
       <div class="card" style="margin-top:16px" id="bkCard"><h2>Monthly Google Drive backup</h2><div class="small muted">Loading…</div></div>
       <div class="card danger-card" style="margin-top:16px"><h2>Reset all logs</h2>
-        <p class="small">For clearing test activity before the app goes live. Permanently deletes the <b>audit log</b>, this <b>security monitor history</b> and every <b>IA case history</b>. No copy is kept. Members, votes, messages and IA cases themselves are not touched.</p>
+        <p class="small">For clearing test activity before the app goes live. Permanently deletes the <b>audit log</b> and this <b>security monitor history</b>. No copy is kept. Members, votes, messages, IA cases and their change history are not touched.</p>
         <button type="button" class="btn btn-danger btn-block" id="resetLogs">Reset all logs…</button></div>`,
     mount(root) {
       $$("[data-tab]", root).forEach(b => b.onclick = e => { e.stopPropagation(); secTab = b.dataset.tab; render(); });
       mountBackupCard($("#bkCard", root));
       $("#resetLogs", root).onclick = () => modal(html`<h2>Reset all logs?</h2>
-          <p>This permanently deletes:</p><ul class="small"><li>the audit log</li><li>sign-in, device and IP history in the Security monitor</li><li>the change history on every IA case</li></ul>
-          <p><b>No copy is kept and it can't be undone.</b> Members, votes, messages, board chat and IA cases are not touched.</p>
+          <p>This permanently deletes:</p><ul class="small"><li>the audit log</li><li>sign-in, device and IP history in the Security monitor</li></ul>
+          <p><b>No copy is kept and it can't be undone.</b> Members, votes, messages, board chat, IA cases and their change history are not touched.</p>
           <label for="dc">Type <b>RESET</b> to confirm</label><input id="dc" autocomplete="off">
           <div class="btn-row" style="margin-top:12px"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-danger" id="dgo" disabled>Reset all logs</button></div>`,
         (md, close) => { const go = $("#dgo", md); $("#dc", md).oninput = ev => go.disabled = ev.target.value.trim().toUpperCase() !== "RESET";
           go.onclick = async () => { const r = await busy(go, () => api.security.resetLogs($("#dc", md).value.trim().toUpperCase())); close();
-            toast(`Logs cleared: ${r.audit} audit, ${r.security} security, ${r.ia_history} IA history entries.`, 5000); render(); }; });
+            toast(`Logs cleared: ${r.audit} audit, ${r.security} security entries.`, 5000); render(); }; });
       $("#sdays", root).onchange = e => { secDays = +e.target.value; render(); };
       const sq = $("#sq", root); if (sq) { const filt = () => { const q = secQuery.toLowerCase(); $$("#slist [data-u]", root).forEach(b => b.style.display = b.dataset.q.includes(q) ? "" : "none"); }; sq.oninput = e => { secQuery = e.target.value; filt(); }; filt(); }
       $("#ssort", root)?.addEventListener("change", e => { secSort = e.target.value; render(); });

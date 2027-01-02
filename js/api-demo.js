@@ -484,7 +484,15 @@ export const api = {
     },
     async get(id) { const thread = db.threads.find(t => t.id === id && canSeeThread(t)); return wait({ thread, messages: thread ? db.messages.filter(m => m.thread_id === id) : [] }); },
     async reply(id, body) { const t = db.threads.find(x => x.id === id); db.messages.push({ id: uuid(), thread_id: id, sender_id: db.me, body, created_at: now() }); t.last_activity_at = now(); t.awaiting_board = t.member_id === db.me; save(); },
-    async setStatus(id, s) { db.threads.find(t => t.id === id).status = s; save(); }
+    async setStatus(id, s) { db.threads.find(t => t.id === id).status = s; save(); },
+    async remove(id) { need(isBoard(), "Board members only."); db.threads = db.threads.filter(t => t.id !== id); db.messages = db.messages.filter(m => m.thread_id !== id); log("message.conversation_deleted", { kind: "message to the board" }); save(); },
+    async removeMessage(id) {
+      need(isBoard(), "Board members only."); const m = db.messages.find(x => x.id === id), t = db.threads.find(x => x.id === m.thread_id);
+      const was = db.messages.filter(x => x.thread_id === t.id).pop(); db.messages = db.messages.filter(x => x.id !== id); log("message.deleted", { kind: "message to the board" });
+      const last = db.messages.filter(x => x.thread_id === t.id).pop(); if (!last) db.threads = db.threads.filter(x => x.id !== t.id);
+      else if (was.id === id) { t.last_activity_at = last.created_at; if (last.sender_id !== m.sender_id) t.awaiting_board = last.sender_id === t.member_id; }
+      save(); return !last;
+    }
   },
 
   guides: {
@@ -589,7 +597,14 @@ export const api = {
       Object.assign(t, { last_activity_at: now(), last_message_by: db.me, message_count: t.message_count + 1 });
       d.members.find(m => m.thread_id === id && m.user_id === db.me).read_at = now(); save(); return wait(mid);
     },
-    async markRead(id) { const m = this._d().members.find(x => x.thread_id === id && x.user_id === db.me); if (m) { m.read_at = now(); save(); } }
+    async markRead(id) { const m = this._d().members.find(x => x.thread_id === id && x.user_id === db.me); if (m) { m.read_at = now(); save(); } },
+    async remove(id) { need(isBoard(), "Board members only."); const d = this._d(); for (const k of ["threads", "members", "messages"]) d[k] = d[k].filter(x => (k === "threads" ? x.id : x.thread_id) !== id); log("message.conversation_deleted", { kind: "direct message" }); save(); },
+    async removeMessage(id) {
+      need(isBoard(), "Board members only."); const d = this._d(), m = d.messages.find(x => x.id === id), t = d.threads.find(x => x.id === m.thread_id);
+      const left = d.messages.filter(x => x.thread_id === t.id && x.id !== id); if (!left.length) { await this.remove(t.id); return true; }
+      d.messages = d.messages.filter(x => x.id !== id); log("message.deleted", { kind: "direct message" });
+      Object.assign(t, { last_activity_at: left.at(-1).created_at, last_message_by: left.at(-1).author_id, message_count: left.length }); save(); return false;
+    }
   },
   boardChat: {
     _d() { db.bchat ||= { topics: [{ id: "bt-x", title: "Dues budget review", audience: "exec", created_by: USERS.board, created_at: hrs(-20), last_activity_at: hrs(-20), last_message_by: USERS.board, message_count: 1 }, { id: "bt-1", title: "January membership meeting agenda", created_by: USERS.board, created_at: hrs(-30), last_activity_at: hrs(-3), last_message_by: "u6", message_count: 2 }],
@@ -880,7 +895,7 @@ export const api = {
   security: {
     async isOfficer() { return isAdmin(); },
     async data() { need(isAdmin(), "Not available."); return wait(fakeSecurity()); },
-    async resetLogs(confirm) { need(isAdmin(), "Not available."); need(confirm === "RESET", "Type RESET to confirm."); const a = (db.audit || []).length, h = (db.iaHist || []).length; db.audit = []; db.iaHist = []; db.secReset = now(); save(); return { audit: a, security: 0, ia_history: h }; },
+    async resetLogs(confirm) { need(isAdmin(), "Not available."); need(confirm === "RESET", "Type RESET to confirm."); const a = (db.audit || []).length; db.audit = []; db.secReset = now(); save(); return { audit: a, security: 0 }; },
     async signOut(userId) { need(isAdmin(), "Not available."); db.secSignedOut = { ...(db.secSignedOut || {}), [userId]: now() }; save(); return 1; },
     async log() {}
   },

@@ -217,7 +217,9 @@ export const api = {
       return { thread, messages };
     },
     async reply(id, body) { check(await sb.from("thread_messages").insert({ thread_id: id, body, sender_id: uid })); },
-    async setStatus(id, status) { check(await sb.from("threads").update({ status }).eq("id", id)); }
+    async setStatus(id, status) { check(await sb.from("threads").update({ status }).eq("id", id)); },
+    async remove(id) { check(await sb.rpc("delete_board_thread", { p_id: id })); },
+    async removeMessage(id) { return check(await sb.rpc("delete_board_message", { p_id: id })); }   // true = the conversation is gone too
   },
 
   posts: {
@@ -349,7 +351,9 @@ export const api = {
       const thread = check(t); return thread ? { ...thread, messages: check(m), people: check(p) } : null;
     },
     async reply(id, body) { return check(await sb.rpc("dm_reply", { p_thread: id, p_body: body })); },
-    async markRead(id) { check(await sb.rpc("dm_mark_read", { p_thread: id })); }
+    async markRead(id) { check(await sb.rpc("dm_mark_read", { p_thread: id })); },
+    async remove(id) { check(await sb.rpc("dm_delete_thread", { p_id: id })); },
+    async removeMessage(id) { return check(await sb.rpc("dm_delete_message", { p_id: id })); }
   },
   boardChat: {
     async topics() {

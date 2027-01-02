@@ -1108,18 +1108,17 @@ begin
 end $$;
 grant execute on function public.sec_data(int) to authenticated;
 
--- Wipe the test-period logs: audit log, security monitor history and IA case history.
--- Security officer only. Members, votes, messages and IA cases themselves are kept.
+-- Wipe the test-period logs: audit log and security monitor history.
+-- Security officer only. Members, votes, messages, IA cases and the IA change history are kept.
 create or replace function public.sec_reset_logs(p_confirm text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare a int; s int; h int;
+declare a int; s int;
 begin
   if not public.is_security_officer() then raise exception 'Not available.'; end if;
   if coalesce(upper(trim(p_confirm)), '') <> 'RESET' then raise exception 'Type RESET to confirm.'; end if;
   delete from public.audit_log where true;       get diagnostics a = row_count;
   delete from public.security_events where true; get diagnostics s = row_count;
-  delete from public.ia_history where true;      get diagnostics h = row_count;
-  return jsonb_build_object('audit', a, 'security', s, 'ia_history', h);
+  return jsonb_build_object('audit', a, 'security', s);
 end $$;
 revoke all on function public.sec_reset_logs(text) from public, anon;
 grant execute on function public.sec_reset_logs(text) to authenticated;
@@ -5200,3 +5199,93 @@ update public.guides set body = replace(body, '1. **Discipline → + New IA case
 update public.guides set body = replace(body, 'Check **Executive board only** on a case the rest of the board shouldn''t see. A trustee still sees it only if they are its Union Rep, created it, or were asked to cover the interview.',
   'Trustees see only the cases where they are the Union Rep, created it, or were asked to cover. Check **Executive board only** to also hide a case from administrators who aren''t on the executive board.')
  where position('on a case the rest of the board shouldn''t see. A trustee' in body) > 0;
+
+-- ---------------------------------------------------------------------
+-- 48. DELETE PRIVATE MESSAGES (board members)
+--   A board member can delete one message, or a whole conversation, that they
+--   can already see. It is gone for everyone. The audit log keeps who deleted
+--   it, when, and whose conversation it was, never the subject or the words.
+--   Deleting the only message in a conversation removes the conversation.
+-- ---------------------------------------------------------------------
+create or replace function public.delete_board_thread(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare t public.threads%rowtype; n int;
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  select * into t from public.threads where id = p_id for update;
+  if not found or not (t.member_id = auth.uid() or public.board_can_see_thread(t.to_user, t.to_exec)) then raise exception 'Conversation not found.'; end if;
+  select count(*) into n from public.thread_messages where thread_id = p_id;
+  delete from public.threads where id = p_id;
+  perform public.log_action('message.conversation_deleted', jsonb_build_object(
+    'kind', 'message to the board', 'member', (select full_name from public.profiles where id = t.member_id), 'messages', n));
+end $$;
+revoke all on function public.delete_board_thread(uuid) from public, anon;
+grant execute on function public.delete_board_thread(uuid) to authenticated;
+
+-- Returns true when that was the only message, so the conversation is gone too.
+create or replace function public.delete_board_message(p_id uuid) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare t public.threads%rowtype; m public.thread_messages%rowtype; l public.thread_messages%rowtype;
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  select * into m from public.thread_messages where id = p_id;
+  if not found then raise exception 'Message not found.'; end if;
+  select * into t from public.threads where id = m.thread_id for update;
+  if not found or not (t.member_id = auth.uid() or public.board_can_see_thread(t.to_user, t.to_exec)) then raise exception 'Message not found.'; end if;
+  select * into l from public.thread_messages where thread_id = t.id order by created_at desc, id desc limit 1;
+  delete from public.thread_messages where id = p_id;
+  perform public.log_action('message.deleted', jsonb_build_object(
+    'kind', 'message to the board', 'member', (select full_name from public.profiles where id = t.member_id),
+    'written_by', (select full_name from public.profiles where id = m.sender_id), 'sent', m.created_at));
+  if not exists (select 1 from public.thread_messages where thread_id = t.id) then
+    delete from public.threads where id = t.id; return true;
+  end if;
+  -- The newest message went: "needs reply" and the date follow the one before it.
+  if l.id = p_id then
+    select * into l from public.thread_messages where thread_id = t.id order by created_at desc, id desc limit 1;
+    update public.threads set last_activity_at = l.created_at,
+           awaiting_board = case when l.sender_id is not distinct from m.sender_id then awaiting_board else l.sender_id is not distinct from member_id end
+     where id = t.id;
+  end if;
+  return false;
+end $$;
+revoke all on function public.delete_board_message(uuid) from public, anon;
+grant execute on function public.delete_board_message(uuid) to authenticated;
+
+create or replace function public.dm_delete_thread(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_people text; n int;
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  if not public.dm_in(p_id) then raise exception 'Conversation not found.'; end if;
+  perform 1 from public.dm_threads where id = p_id for update;
+  select string_agg(p.full_name, ', ' order by p.full_name) into v_people
+    from public.dm_members x join public.profiles p on p.id = x.user_id where x.thread_id = p_id and x.user_id <> auth.uid();
+  select count(*) into n from public.dm_messages where thread_id = p_id;
+  delete from public.dm_threads where id = p_id;
+  perform public.log_action('message.conversation_deleted', jsonb_build_object('kind', 'direct message', 'with', v_people, 'messages', n));
+end $$;
+revoke all on function public.dm_delete_thread(uuid) from public, anon;
+grant execute on function public.dm_delete_thread(uuid) to authenticated;
+
+create or replace function public.dm_delete_message(p_id uuid) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare m public.dm_messages%rowtype; l public.dm_messages%rowtype; v_people text;
+begin
+  if not public.is_board() then raise exception 'Board members only.'; end if;
+  select * into m from public.dm_messages where id = p_id;
+  if not found or not public.dm_in(m.thread_id) then raise exception 'Message not found.'; end if;
+  perform 1 from public.dm_threads where id = m.thread_id for update;
+  select string_agg(p.full_name, ', ' order by p.full_name) into v_people
+    from public.dm_members x join public.profiles p on p.id = x.user_id where x.thread_id = m.thread_id and x.user_id <> auth.uid();
+  delete from public.dm_messages where id = p_id;
+  perform public.log_action('message.deleted', jsonb_build_object('kind', 'direct message', 'with', v_people,
+    'written_by', (select full_name from public.profiles where id = m.author_id), 'sent', m.created_at));
+  select * into l from public.dm_messages where thread_id = m.thread_id order by created_at desc, id desc limit 1;
+  if not found then delete from public.dm_threads where id = m.thread_id; return true; end if;
+  update public.dm_threads set last_activity_at = l.created_at, last_message_by = l.author_id,
+         message_count = (select count(*) from public.dm_messages where thread_id = m.thread_id) where id = m.thread_id;
+  return false;
+end $$;
+revoke all on function public.dm_delete_message(uuid) from public, anon;
+grant execute on function public.dm_delete_message(uuid) to authenticated;
