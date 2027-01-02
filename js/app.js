@@ -1790,7 +1790,7 @@ async function viewInbox() {
 }
 // Board members can delete one private message, or the whole conversation, for everyone.
 const delMsgBtn = m => isBoard() ? html` · <button type="button" class="link bc-del" data-delm="${m.id}">Delete</button>` : "";
-const delConvBtn = () => isBoard() ? html`<button type="button" class="btn btn-ghost btn-block btn-sm" id="delC" style="margin-top:10px">Delete this conversation</button>` : "";
+const delConvBtn = () => isBoard() ? html`<button type="button" class="btn btn-ghost btn-block btn-sm" id="delC" style="display:flex;margin:10px auto 0">Delete this conversation</button>` : "";
 function wireMsgDelete(root, store, id, count) {
   const gone = () => { toast("Conversation deleted"); location.hash = "#/messages"; };
   $$("[data-delm]", root).forEach(b => b.onclick = async () => {

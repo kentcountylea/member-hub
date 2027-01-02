@@ -378,7 +378,7 @@ mark { background: color-mix(in srgb, var(--gold) 45%, transparent); color: inhe
 .bc-meta { font-size: 11px; opacity: .7; margin-top: 4px; text-align: right; }
 .bc-msg.mine .bc-del { color: #fff; }
 .bc-del { font-size: 11px; }
-.bubble.mine .bc-del { color: #fff; }
+.bubble button.bc-del { color: inherit; text-decoration: underline; }
 .bc-compose { margin-top: 14px; }
 
 .bz-msgs { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin-bottom: 12px; }
